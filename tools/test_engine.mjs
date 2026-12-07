@@ -138,12 +138,51 @@ ok('新項目 id 格式', /^c_[a-z0-9]{2,12}$/.test(M.newCatId()));
 const ex = M.sample('2026-12-07');
 ok('範例 8 張', ex.length === 8 && ex.every(b => M.isDate(b.start)));
 
+// 循環＋截止日期
+{
+  const L = B({start:'2026-01-31', cycle:'m1', end:'2026-06-30', amount:3000});
+  eq('截止日期保留', L.end, '2026-06-30');
+  eq('截止內的每一期', M.occurrences(L, '2026-01-01', '2027-12-31'), ['2026-01-31', '2026-02-28', '2026-03-31', '2026-04-30', '2026-05-31', '2026-06-30']);
+  eq('期數與最後一期', M.periodInfo(L), {count:6, last:'2026-06-30'});
+  eq('還沒繳 6 期', M.remaining(L), 6);
+  let P = L; M.occurrences(L, '2026-01-01', '2026-12-31').forEach(d => { P = M.markPaid(P, d, d, 3000, ''); });
+  eq('全部繳完目前一期是 null', M.currentDue(P, '2026-12-07'), null);
+  ok('全部繳完＝已結束', M.ended(P) && M.remaining(P) === 0);
+  eq('已結束不算每月平均', M.monthlyCost(P, '2026-12-07'), 0);
+  eq('截止日早於今天、還有未繳：仍列逾期', M.overdueList(M.markPaid(L, '2026-01-31', '2026-01-31', 3000, ''), '2026-12-07').length, 5);
+  eq('截止日已過不算每月平均', M.monthlyCost(L, '2026-12-07'), 0);
+  const F = B({start:'2026-12-15', cycle:'m3', end:'2027-07-01', amount:900});
+  eq('季繳截止 7/1：3 期', M.periodInfo(F), {count:3, last:'2027-06-15'});
+  eq('還在期間內算每月平均', M.monthlyCost(F, '2026-12-07'), 300);
+  eq('截止日早於第一期 → 清掉', B({start:'2026-12-15', cycle:'m1', end:'2026-12-01'}).end, '');
+  eq('只有一次不留截止日', B({start:'2026-12-15', cycle:'once', end:'2027-12-01'}).end, '');
+  eq('只有一次的期數', M.periodInfo(B({start:'2026-12-15', cycle:'once'})), {count:1, last:'2026-12-15'});
+  eq('沒有截止日期 → 無限', M.periodInfo(B({start:'2026-12-15', cycle:'m1'})), null);
+  eq('沒有截止日期 remaining null', M.remaining(B({start:'2026-12-15', cycle:'m1'})), null);
+  eq('截止日當天剛好一期', M.periodInfo(B({start:'2026-12-15', cycle:'y1', end:'2027-12-15'})), {count:2, last:'2027-12-15'});
+  ok('Google 日曆帶 UNTIL', decodeURIComponent(M.gcalUrl(F, '2026-12-07').url).includes('RRULE:FREQ=MONTHLY;INTERVAL=3;UNTIL=20270701'));
+  ok('沒截止日期不帶 UNTIL', !decodeURIComponent(M.gcalUrl(B({start:'2026-12-15', cycle:'m1'}), '2026-12-07').url).includes('UNTIL'));
+  const ag = M.agenda([F], '2027-06-20', 400);
+  eq('截止後不再出現在待繳', ag.map(x => x.due), ['2026-12-15', '2027-03-15', '2027-06-15']);
+  eq('最後一期標記', ag.map(x => x.last), [false, false, true]);
+  eq('沒截止日期不標最後一期', M.agenda([B({start:'2026-12-15', cycle:'m1'})], '2026-12-07', 60).map(x => x.last), [false, false]);
+  eq('月底帳單最後一期標記', M.agenda([L], '2026-12-07', 10).map(x => x.last), [false, false, false, false, false, true]);
+  const ic = M.ics([F], '2026-12-07', 24, '', '09:00');
+  eq('ics 只排截止內的', ic.count, 3);
+  const pt = M.pushTimes([F], new Date(2026, 11, 7, 10).getTime(), '09:00', 400);
+  eq('推播只排截止內的（每期 3 次）', pt.length, 9);
+}
+
 // 亂數：到期日永遠合法、遞增、不重複；summary 不出 NaN
 const cyc = M.CYCLES.map(c => c[0]);
 for(let i = 0; i < 2000; i++){
   const y = 2024 + Math.floor(Math.random() * 6), m = 1 + Math.floor(Math.random() * 12), d = 1 + Math.floor(Math.random() * M.dim(y, m));
   const st = y + '-' + String(m).padStart(2,'0') + '-' + String(d).padStart(2,'0');
-  const b = B({cycle:cyc[i % cyc.length], start:st, amount:Math.random() * 1e5, lead:Math.random() * 30});
+  const end = i % 3 ? M.addDays(st, Math.floor(Math.random() * 1500) - 30) : '';
+  const b = B({cycle:cyc[i % cyc.length], start:st, end, amount:Math.random() * 1e5, lead:Math.random() * 30});
+  ok('亂數 #' + i + ' 不超過截止日期', !b.end || M.occurrences(b, '2020-01-01', '2032-12-31').every(x => x <= b.end), [st, b.end]);
+  const pi = M.periodInfo(b);
+  ok('亂數 #' + i + ' 期數一致', !pi || M.occurrences(b, '2000-01-01', '2099-12-31').length === pi.count, [st, b.cycle, b.end]);
   const occ = M.occurrences(b, '2020-01-01', '2032-12-31');
   ok('亂數 #' + i + ' 日期合法遞增', occ.every((x, j) => M.isDate(x) && (j === 0 || x > occ[j - 1])), [st, b.cycle]);
   ok('亂數 #' + i + ' 日期不超過指定日', occ.every(x => +x.slice(8) <= d), [st, b.cycle]);

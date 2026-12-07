@@ -10,6 +10,7 @@
 - 帳單 `{id,name,cat,amount,varies,cycle(m1/m2/m3/m6/y1/once),start(第一期到期日),lead(提前天數 0～60),auto,note,paused,paid:{到期日:{on,amount,note}}}`；`normBill` 整理所有輸入。
 - **第 k 期一律從第一期算**（`addMonths(start, k×週期, 第一期的日)`），不累加；指定日超過該月天數用月底（31 號 → 2/28、4/30，下一期又回 31）。
 - 目前一期＝最早一期沒記錄繳費的；狀態：到期日 < 今天＝逾期、＝今天、≤ lead 天＝快到期、其他＝還早。每月平均＝金額÷週期月數（只有一次不算）。
+- **循環＋截止日期**（2026-12-07 加）：表單「🔁 循環繳費」勾選＝週期 m1～y1，沒勾＝`once`；`end` 截止日期（只有循環帳單有，早於 start 會清空），`dueAt` 超過 end 回 null，所以 occurrences／currentDue／agenda／ics／pushTimes 全部自動停在截止日；`periodInfo`（共幾期、最後一期）、`remaining`、`ended`；`item().last` 標最後一期；`monthlyCost(b, today)` 截止日已過或全部繳完算 0；Google 日曆 RRULE 帶 `UNTIL`。
 - 預設提醒 `S.prefs`：`lead`（新增帳單帶入，「套用到全部帳單」一次改）、`time`（推播與 .ics 的提醒時間，預設 09:00）。
 - 自訂付款項目 `S.cats`：`[id('c_'+亂碼), 圖示≤2字, 名稱≤12字]`，**載入資料前要先 `D.setCustomCats`**，否則 `normBill` 會把帳單類別改成 other；同名不重複；刪除時把用到的帳單改成 other。表單選單最後一項 `__new` 打開新增欄位。
 - 提醒三種：① **推播**（見下）② `.ics`：未來 12 個月每期一個全天事件、UID `<id>-<YYYYMMDD>@bill-due-reminder`，VALARM 兩個（`trig(lead×1440−提醒分鐘)`，例如 3 天 09:00＝`-PT3780M`、當天＝`PT540M`），75 位元組折行；③ Google 日曆「新增活動」網址（使用者自己按儲存），29～31 號不加 RRULE。

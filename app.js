@@ -94,7 +94,7 @@ function slip(x){
     (STAMP[x.st] ? '<span class="stamp">' + STAMP[x.st] + '</span>' : '') +
     '<div class="sd"><span class="sm">' + md(x.due) + '</span><span class="sw">週' + D.weekday(x.due) + '</span></div>' +
     '<div class="sx"><div class="sn">' + c[1] + ' ' + esc(x.name) + '</div>' +
-    '<div class="sk">' + c[2] + (x.auto ? '・<span class="auto">自動扣繳</span>' : '') + '・<b class="dt">' + D.dayText(x.due, today()) + '</b></div></div>' +
+    '<div class="sk">' + c[2] + (x.auto ? '・<span class="auto">自動扣繳</span>' : '') + (x.last ? '・<span class="auto">最後一期</span>' : '') + '・<b class="dt">' + D.dayText(x.due, today()) + '</b></div></div>' +
     '<div class="sa num">' + (x.varies ? '<small>約</small>' : '') + M(x.amount) + '</div>' +
     '<div class="sbtn"><button class="btn sm" data-act="pay" data-id="' + esc(x.id) + '" data-due="' + x.due + '">✅ 繳了</button><button class="ibtn sm" data-act="edit" data-id="' + esc(x.id) + '" aria-label="修改 ' + esc(x.name) + '">✏️</button></div></article>';
 }
@@ -126,8 +126,8 @@ function billsHTML(){
   S.bills.slice().sort(function(a, b){ var x = D.currentDue(a, t) || '9', y = D.currentDue(b, t) || '9'; return a.paused - b.paused || (x < y ? -1 : x > y ? 1 : 0); }).forEach(function(b){
     var c = D.catOf(b.cat), cur = D.currentDue(b, t), st = b.paused ? 'paused' : D.status(cur, t, b.lead);
     h += '<div class="brow st-' + st + '"><div class="bi">' + c[1] + '</div><div class="bx"><div class="sn">' + esc(b.name) + (b.paused ? ' <span class="tag">暫停中</span>' : '') + (b.auto ? ' <span class="tag auto">自動扣繳</span>' : '') + '</div>' +
-      '<div class="sk">' + D.cycleOf(b.cycle)[1] + '・' + (b.varies ? '約 ' : '') + M(b.amount) + '・提前 ' + b.lead + ' 天提醒' + (b.note ? '・' + esc(b.note) : '') + '</div>' +
-      '<div class="sk">' + (b.paused ? '暫停中，不提醒' : cur ? '下一期 <b>' + cur + '（週' + D.weekday(cur) + '）</b>・' + D.dayText(cur, t) : '已全部繳完') + '</div></div>' +
+      '<div class="sk">' + (b.cycle === 'once' ? '只有一次' : '🔁 ' + D.cycleOf(b.cycle)[1] + (b.end ? '・到 ' + b.end + ' 截止' : '')) + '・' + (b.varies ? '約 ' : '') + M(b.amount) + '・提前 ' + b.lead + ' 天提醒' + (b.note ? '・' + esc(b.note) : '') + '</div>' +
+      '<div class="sk">' + (b.paused ? '暫停中，不提醒' : cur ? '下一期 <b>' + cur + '（週' + D.weekday(cur) + '）</b>・' + D.dayText(cur, t) + (D.remaining(b) != null && b.cycle !== 'once' ? '・還剩 ' + D.remaining(b) + ' 期' : '') : (b.end ? '✅ 已到截止日期，全部繳完' : '已全部繳完')) + '</div></div>' +
       '<div class="bb"><button class="ibtn sm" data-act="edit" data-id="' + esc(b.id) + '">✏️ 修改</button><a class="ibtn sm" target="_blank" rel="noopener" href="' + esc(D.gcalUrl(b, t).url) + '">＋Google 日曆</a></div></div>';
   });
   h += '</div><div class="card"><h3>一年大約花多少</h3><p class="small">依週期換算（每兩個月 1,800 元＝每年 10,800 元）；「只有一次」的不算。金額不固定的帳單用你填的大約金額。</p>' + catBars(sm) + '</div>';
@@ -207,8 +207,10 @@ function editBill(id){
       ['🏷', '🐶', '🏢', '🅿️', '💊', '🏋️', '🎓', '🍼', '📰', '☁️', '💡', '🧹', '🎁', '🙏', '✈️', '📦'].map(function(e){ return '<button type="button" class="chipq" data-act="ncPick" data-e="' + e + '">' + e + '</button>'; }).join('') + '</div></div>' +
     '<label class="fld">每期金額（元）<input name="amount" type="number" inputmode="numeric" min="0" step="1" value="' + (isNew ? '' : b.amount) + '" placeholder="0"><small>不固定就填大約金額</small></label>' +
     '<label class="fld chk"><input type="checkbox" name="varies"' + (b.varies ? ' checked' : '') + '> 每期金額不固定（顯示「約」）</label>' +
-    '<label class="fld">繳費週期<select name="cycle">' + opt(D.CYCLES, b.cycle) + '</select></label>' +
-    '<label class="fld">' + (isNew ? '下一次（第一期）到期日' : '第一期到期日') + '<input name="start" type="date" required value="' + b.start + '"><small>之後每一期都從這天往後算；31 號遇小月用月底</small></label>' +
+    '<label class="fld chk wide recur"><input type="checkbox" name="recur"' + (b.cycle !== 'once' ? ' checked' : '') + '> 🔁 循環繳費（每一期繳完自動排下一期）</label>' +
+    '<label class="fld recur-on">繳費週期<select name="cycle">' + opt(D.CYCLES.filter(function(c){ return c[2]; }), b.cycle === 'once' ? 'm1' : b.cycle) + '</select></label>' +
+    '<label class="fld"><span id="startLbl">' + startLabel(b.cycle !== 'once', isNew) + '</span><input name="start" type="date" required value="' + b.start + '"><small class="recur-on">之後每一期都從這天往後算；31 號遇小月用月底</small></label>' +
+    '<label class="fld recur-on">截止日期（選填）<input name="end" type="date" value="' + esc(b.end || '') + '"><small id="endHint"></small></label>' +
     '<label class="fld">提前幾天提醒<input name="lead" type="number" inputmode="numeric" min="0" max="60" step="1" value="' + b.lead + '"><small>預設 ' + S.prefs.lead + ' 天（在「🔔 提醒」改），0～60 天</small></label>' +
     '<label class="fld chk"><input type="checkbox" name="auto"' + (b.auto ? ' checked' : '') + '> 自動扣繳（提醒你確認帳戶餘額）</label>' +
     '<label class="fld wide">備註<input name="note" maxlength="200" value="' + esc(b.note) + '" placeholder="例如：用哪張卡繳、繳費方式（不要填卡號或密碼）"></label>' +
@@ -216,7 +218,22 @@ function editBill(id){
     '</form><div class="vstack"><button class="btn" data-act="saveBill" data-id="' + (isNew ? '' : esc(b.id)) + '">💾 儲存</button>' +
     (isNew ? '<button class="btn alt" data-act="clearForm">🧹 清空欄位</button>' : '<button class="btn red" data-act="delAsk" data-id="' + esc(b.id) + '">🗑 刪除這張帳單</button>') + '<button class="btn alt" data-act="close">取消</button></div>');
   V.lastCat = b.cat;
+  recurUI();
   if(isNew){ var f = $('billForm').elements.name; f.focus(); }
+}
+function startLabel(recur, isNew){ return recur ? (isNew ? '下一次（第一期）到期日' : '第一期到期日') : '到期日'; }
+// 循環勾選：沒勾＝只有一次，藏起週期與截止日期；有勾就即時算「共幾期、最後一期」
+function recurUI(){
+  var f = $('billForm'); if(!f) return;
+  var e = f.elements, on = e.recur.checked;
+  f.querySelectorAll('.recur-on').forEach(function(x){ x.hidden = !on; });
+  $('startLbl').textContent = startLabel(on, !f.closest('#modalBox').querySelector('[data-act=delAsk]'));
+  var h = $('endHint'); if(!h) return;
+  var t = D.normBill({cycle:on ? e.cycle.value : 'once', start:e.start.value, end:e.end.value}, today());
+  if(!on) h.textContent = '';
+  else if(e.end.value && !t.end) h.innerHTML = '<span class="bad-txt">截止日期要在第一期到期日之後</span>';
+  else if(!t.end) h.textContent = '不填＝一直循環。合約、分期、學期這類有結束日的帳單再填。';
+  else { var pi = D.periodInfo(t); h.innerHTML = '截止前共 <b>' + pi.count + '</b> 期，最後一期 <b>' + pi.last + '</b>（週' + D.weekday(pi.last) + '）'; }
 }
 function quickHTML(){ return quickList().map(function(q, i){ return '<button class="chipq" data-act="quick" data-i="' + i + '">' + esc(D.catOf(q[1])[1] + ' ' + q[0]) + '</button>'; }).join(''); }
 // 新增付款項目（表單裡選「➕ 新增付款項目…」）
@@ -236,8 +253,9 @@ function saveBill(id){
   if(!name){ e.name.focus(); toast('請填帳單名稱'); return; }
   if(e.cat.value === '__new'){ $('ncName').focus(); toast('請先新增付款項目，或選一個現有的'); return; }
   if(!D.isDate(e.start.value)){ e.start.focus(); toast('請選到期日'); return; }
+  if(e.recur.checked && e.end.value && e.end.value < e.start.value){ e.end.focus(); toast('截止日期要在第一期到期日之後'); return; }
   var old = id ? billById(id) : null, t = today();
-  var b = D.normBill({id:id || undefined, name:name, cat:e.cat.value, amount:e.amount.value, varies:e.varies.checked, cycle:e.cycle.value, start:e.start.value, lead:e.lead.value, auto:e.auto.checked, note:e.note.value, paused:e.paused ? e.paused.checked : false, paid:old ? old.paid : {}}, t);
+  var b = D.normBill({id:id || undefined, name:name, cat:e.cat.value, amount:e.amount.value, varies:e.varies.checked, cycle:e.recur.checked ? e.cycle.value : 'once', start:e.start.value, end:e.recur.checked ? e.end.value : '', lead:e.lead.value, auto:e.auto.checked, note:e.note.value, paused:e.paused ? e.paused.checked : false, paid:old ? old.paid : {}}, t);
   putBill(b); closeModal(); refresh(); toast(id ? '已更新「' + b.name + '」' : '已新增「' + b.name + '」，下一期 ' + (D.currentDue(b, t) || b.start));
 }
 
@@ -369,7 +387,7 @@ var ACT = {
   foldall:function(){ var d = document.querySelectorAll('.set-sec'), any = Array.prototype.some.call(d, function(x){ return !x.open; }); d.forEach(function(x){ x.open = any; }); saveFold(); },
   add:function(){ editBill(null); },
   edit:function(ds){ editBill(ds.id); },
-  quick:function(ds){ var q = QUICK[+ds.i], e = $('billForm').elements; e.name.value = q[0]; e.cat.value = q[1]; e.cycle.value = q[2]; e.amount.focus(); },
+  quick:function(ds){ var q = quickList()[+ds.i], e = $('billForm').elements; e.name.value = q[0]; e.cat.value = q[1]; V.lastCat = q[1]; e.recur.checked = q[2] !== 'once'; if(q[2] !== 'once') e.cycle.value = q[2]; $('newCat').hidden = true; recurUI(); e.amount.focus(); },
   saveBill:function(ds){ saveBill(ds.id); },
   delAsk:function(ds){ var b = billById(ds.id); if(!b) return; openModal('<h2>刪除「' + esc(b.name) + '」？</h2><p>這張帳單和它的 ' + Object.keys(b.paid).length + ' 筆繳費紀錄都會刪掉。如果只是不用了、想保留紀錄，可以改成「暫停」。</p><div class="vstack"><button class="btn red" data-act="delYes" data-id="' + esc(b.id) + '">確定刪除</button><button class="btn alt" data-act="edit" data-id="' + esc(b.id) + '">回去修改</button></div>'); },
   delYes:function(ds){ S.bills = S.bills.filter(function(b){ return b.id !== ds.id; }); save(); closeModal(); refresh(); toast('已刪除'); },
@@ -401,7 +419,7 @@ var ACT = {
   clearBills:function(){ if(!S.bills.length) return; var paid = D.history(S.bills).length; openModal('<h2>🗑 清除全部帳單？</h2><p>會刪掉這台裝置上的 <b>' + S.bills.length + '</b> 張帳單' + (paid ? '和 <b>' + paid + '</b> 筆繳費紀錄' : '') + '。預設提醒、自己新增的付款項目和推播設定會保留' + (S.push.on ? '（伺服器上的提醒時間也會一起清掉）' : '') + '。</p><p class="small">刪掉之後 10 秒內可以按「復原」救回來；想留著的話先下載備份檔。</p><div class="vstack"><button class="btn red" data-act="clearBillsYes">確定清除</button><button class="btn alt" data-act="backup">⬇ 先下載備份檔</button><button class="btn alt" data-act="close">取消</button></div>'); },
   clearBillsYes:function(){ var old = S.bills; V.undoBills = old; clearTimeout(V.undoT); V.undoT = setTimeout(function(){ V.undoBills = null; }, 10000); S.bills = []; save(); closeModal(); refresh(); toast('已清除 ' + old.length + ' 張帳單', '↩ 復原', 'undoClear'); },
   undoClear:function(){ if(!V.undoBills) return toast('已經超過 10 秒，不能復原了'); S.bills = V.undoBills; V.undoBills = null; save(); refresh(); toast('已復原 ' + S.bills.length + ' 張帳單'); },
-  clearForm:function(){ var f = $('billForm'); if(!f) return; var e = f.elements; e.name.value = ''; e.amount.value = ''; e.varies.checked = false; e.auto.checked = false; e.note.value = ''; e.cycle.value = 'm1'; e.cat.value = 'other'; V.lastCat = 'other'; e.start.value = today(); e.lead.value = S.prefs.lead; if($('newCat')) $('newCat').hidden = true; e.name.focus(); toast('已清空，可以重新填'); },
+  clearForm:function(){ var f = $('billForm'); if(!f) return; var e = f.elements; e.name.value = ''; e.amount.value = ''; e.varies.checked = false; e.auto.checked = false; e.note.value = ''; e.cycle.value = 'm1'; e.recur.checked = true; e.end.value = ''; e.cat.value = 'other'; V.lastCat = 'other'; e.start.value = today(); e.lead.value = S.prefs.lead; if($('newCat')) $('newCat').hidden = true; e.name.focus(); toast('已清空，可以重新填'); },
   wipe:function(){ openModal('<h2>清除全部資料？</h2><p>這台裝置上的帳單與繳費紀錄都會刪掉，無法復原。建議先下載備份檔。</p><div class="vstack"><button class="btn red" data-act="wipeYes">確定清除</button><button class="btn alt" data-act="close">取消</button></div>'); },
   wipeYes:function(){ if(S.push.on) pushOff(); lsDel('state'); S = defaults(); D.setCustomCats([]); mirror(); closeModal(); render(); toast('已清除'); },
   install:function(){
@@ -422,6 +440,7 @@ document.addEventListener('change', function(ev){
   var t = ev.target;
   if(t.dataset.actChange === 'hf'){ V.hf = t.value; refresh(); return; }
   if(t.name === 'cat' && t.form && t.form.id === 'billForm'){ if(t.value === '__new'){ $('newCat').hidden = false; $('ncName').focus(); } else { V.lastCat = t.value; $('newCat').hidden = true; } return; }
+  if(t.form && t.form.id === 'billForm' && /^(recur|cycle|start|end)$/.test(t.name)){ recurUI(); return; }
   if(t.dataset.pref === 'lead'){ var n = Math.round(Number(t.value)); S.prefs.lead = t.value === '' || !isFinite(n) ? 3 : Math.max(0, Math.min(60, n)); save(); refresh(); return; }
   if(t.dataset.pref === 'time'){ if(/^([01]\d|2[0-3]):[0-5]\d$/.test(t.value)){ S.prefs.time = t.value; save(); refresh(); } return; }
 });

@@ -70,6 +70,7 @@ function normBill(b, todayS){
     varies:!!b.varies,
     cycle:cycleOf(b.cycle)[0],
     start:start,
+    end:cycleOf(b.cycle)[2] && isDate(b.end) && b.end >= start ? b.end : '',   // 截止日期（循環帳單才有；最後一期不會超過這天，空白＝一直循環）
     lead:Math.round(clamp(b.lead, 0, 60, 3)),
     auto:!!b.auto,
     note:String(b.note || '').slice(0, 200),
@@ -80,7 +81,26 @@ function normBill(b, todayS){
 
 /* ---------- 到期日 ---------- */
 // 第 k 期到期日：一律從第一期算（不累加），31 號的帳單不會越飄越早
-function dueAt(b, k){ var n = months(b.cycle); return n === 0 ? (k === 0 ? b.start : null) : addMonths(b.start, k * n, parse(b.start).d); }
+function dueAt(b, k){
+  var n = months(b.cycle); if(n === 0) return k === 0 ? b.start : null;
+  var d = addMonths(b.start, k * n, parse(b.start).d);
+  return b.end && d > b.end ? null : d;                                       // 過了截止日期就不再排
+}
+// 截止日期內一共幾期、最後一期哪天（沒有截止日期回 null）
+function periodInfo(b){
+  if(!months(b.cycle)) return {count:1, last:b.start};
+  if(!b.end) return null;
+  var k = 0; while(k < 2000 && dueAt(b, k)) k++;
+  return {count:k, last:k ? dueAt(b, k - 1) : null};
+}
+// 還沒繳的期數（含逾期）；沒有截止日期的循環帳單回 null（無限）
+function remaining(b){
+  var p = periodInfo(b); if(!p) return null;
+  var n = 0; for(var k = 0; k < p.count; k++) if(!b.paid[dueAt(b, k)]) n++;
+  return n;
+}
+// 已結束：有截止日期（或只有一次）且每一期都繳了
+function ended(b){ return remaining(b) === 0; }
 // from～to（含）之間的每一期
 function occurrences(b, from, to){
   var out = [];
@@ -132,9 +152,9 @@ function agenda(bills, todayS, horizon){
   out.sort(function(a, c){ return a.due < c.due ? -1 : a.due > c.due ? 1 : a.name < c.name ? -1 : 1; });
   return out;
 }
-function item(b, d, todayS){ return {id:b.id, name:b.name, cat:b.cat, amount:b.amount, varies:b.varies, auto:b.auto, due:d, days:diffDays(todayS, d), st:status(d, todayS, b.lead), lead:b.lead}; }
+function item(b, d, todayS){ return {id:b.id, name:b.name, cat:b.cat, amount:b.amount, varies:b.varies, auto:b.auto, due:d, days:diffDays(todayS, d), st:status(d, todayS, b.lead), lead:b.lead, last:!!(b.end && months(b.cycle) && periodInfo(b).last === d)}; }
 // 每月平均、一年合計（依週期換算；只有一次的帳單不算進每月平均）
-function monthlyCost(b){ var n = months(b.cycle); return n ? b.amount / n : 0; }
+function monthlyCost(b, todayS){ var n = months(b.cycle); if(!n) return 0; if(todayS && (ended(b) || (b.end && b.end < todayS))) return 0; return b.amount / n; }   // 已經截止的不算進每月平均
 function summary(bills, todayS){
   var ag = agenda(bills, todayS, 30), ym = todayS.slice(0, 7);
   var mStart = ym + '-01', mEnd = ym + '-' + pad(dim(+ym.slice(0, 4), +ym.slice(5, 7)));
@@ -148,7 +168,7 @@ function summary(bills, todayS){
     if(b.paused) return;
     r.count++;
     occurrences(b, mStart, mEnd).forEach(function(d){ if(b.paid[d]) r.monthPaid += b.paid[d].amount; else r.monthDue += b.amount; });
-    var mc = monthlyCost(b); r.monthAvg += mc; r.yearly += mc * 12;
+    var mc = monthlyCost(b, todayS); r.monthAvg += mc; r.yearly += mc * 12;
     r.byCat[b.cat] = (r.byCat[b.cat] || 0) + mc * 12;
   });
   return r;
@@ -224,7 +244,7 @@ function gcalUrl(b, todayS){
     '&dates=' + ymd(d) + '/' + ymd(addDays(d, 1)) +
     '&details=' + encodeURIComponent(catOf(b.cat)[2] + (b.note ? '\n' + b.note : '') + '\n（由帳單繳費提醒產生，實際期限以帳單為準）');
   var recur = n && day <= 28;
-  if(recur) u += '&recur=' + encodeURIComponent('RRULE:FREQ=MONTHLY;INTERVAL=' + n);
+  if(recur) u += '&recur=' + encodeURIComponent('RRULE:FREQ=MONTHLY;INTERVAL=' + n + (b.end ? ';UNTIL=' + ymd(b.end) : ''));
   return {url:u, recur:recur};
 }
 
@@ -281,12 +301,12 @@ function sample(todayS){
     {name:'房租', cat:'home', amount:16000, cycle:'m1', start:ym(1, 5), lead:3},
     {name:'影音串流訂閱', cat:'sub', amount:330, cycle:'m1', start:ym(0, 28), lead:2, auto:true},
     {name:'汽車保險', cat:'insure', amount:9800, cycle:'y1', start:ym(2, 31), lead:14},
-    {name:'寶寶才藝課學費', cat:'edu', amount:7200, cycle:'m3', start:ym(1, 10), lead:7}
+    {name:'寶寶才藝課學費', cat:'edu', amount:7200, cycle:'m3', start:ym(1, 10), end:ym(10, 10), lead:7, note:'一年課程，繳 4 期'}
   ];
   return list.map(function(b, i){ b.id = 'ex' + i; return normBill(b, todayS); });
 }
 
-var API = {CATS:CATS, CYCLES:CYCLES, catOf:catOf, allCats:allCats, setCustomCats:setCustomCats, newCatId:newCatId, hm2min:hm2min, pushTimes:pushTimes, pushMessage:pushMessage, localMs:localMs, cycleOf:cycleOf, months:months, isDate:isDate, addDays:addDays, addMonths:addMonths, diffDays:diffDays, weekday:weekday, dim:dim,
+var API = {periodInfo:periodInfo, remaining:remaining, ended:ended, CATS:CATS, CYCLES:CYCLES, catOf:catOf, allCats:allCats, setCustomCats:setCustomCats, newCatId:newCatId, hm2min:hm2min, pushTimes:pushTimes, pushMessage:pushMessage, localMs:localMs, cycleOf:cycleOf, months:months, isDate:isDate, addDays:addDays, addMonths:addMonths, diffDays:diffDays, weekday:weekday, dim:dim,
   normBill:normBill, dueAt:dueAt, occurrences:occurrences, currentDue:currentDue, overdueList:overdueList, status:status, STATUS_TXT:STATUS_TXT, dayText:dayText,
   agenda:agenda, monthlyCost:monthlyCost, summary:summary, monthMap:monthMap, markPaid:markPaid, unmarkPaid:unmarkPaid, history:history, historyCSV:historyCSV,
   ics:ics, gcalUrl:gcalUrl, shareText:shareText, notifyList:notifyList, sample:sample, money:money};

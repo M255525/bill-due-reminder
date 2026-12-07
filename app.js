@@ -122,7 +122,7 @@ function calHTML(){
 function billsHTML(){
   if(!S.bills.length) return empty();
   var t = today(), sm = D.summary(S.bills, t);
-  var h = '<div class="bar sub"><h2>' + S.bills.length + ' 張帳單</h2><button class="btn" data-act="add">➕ 新增帳單</button></div><div class="blist">';
+  var h = '<div class="bar sub"><h2>' + S.bills.length + ' 張帳單</h2><button class="btn" data-act="add">➕ 新增帳單</button><button class="ibtn danger" data-act="clearBills"' + (S.bills.length ? '' : ' disabled') + '>🗑 清除全部帳單</button></div><div class="blist">';
   S.bills.slice().sort(function(a, b){ var x = D.currentDue(a, t) || '9', y = D.currentDue(b, t) || '9'; return a.paused - b.paused || (x < y ? -1 : x > y ? 1 : 0); }).forEach(function(b){
     var c = D.catOf(b.cat), cur = D.currentDue(b, t), st = b.paused ? 'paused' : D.status(cur, t, b.lead);
     h += '<div class="brow st-' + st + '"><div class="bi">' + c[1] + '</div><div class="bx"><div class="sn">' + esc(b.name) + (b.paused ? ' <span class="tag">暫停中</span>' : '') + (b.auto ? ' <span class="tag auto">自動扣繳</span>' : '') + '</div>' +
@@ -214,7 +214,7 @@ function editBill(id){
     '<label class="fld wide">備註<input name="note" maxlength="200" value="' + esc(b.note) + '" placeholder="例如：用哪張卡繳、繳費方式（不要填卡號或密碼）"></label>' +
     (isNew ? '' : '<label class="fld chk wide"><input type="checkbox" name="paused"' + (b.paused ? ' checked' : '') + '> 暫停這張帳單（例如解約、停用，不再提醒但保留紀錄）</label>') +
     '</form><div class="vstack"><button class="btn" data-act="saveBill" data-id="' + (isNew ? '' : esc(b.id)) + '">💾 儲存</button>' +
-    (isNew ? '' : '<button class="btn red" data-act="delAsk" data-id="' + esc(b.id) + '">🗑 刪除這張帳單</button>') + '<button class="btn alt" data-act="close">取消</button></div>');
+    (isNew ? '<button class="btn alt" data-act="clearForm">🧹 清空欄位</button>' : '<button class="btn red" data-act="delAsk" data-id="' + esc(b.id) + '">🗑 刪除這張帳單</button>') + '<button class="btn alt" data-act="close">取消</button></div>');
   V.lastCat = b.cat;
   if(isNew){ var f = $('billForm').elements.name; f.focus(); }
 }
@@ -262,7 +262,8 @@ function payYes(id, due){
 function openModal(h){ $('modalBox').innerHTML = h; $('modal').classList.add('show'); $('modalBox').scrollTop = 0; var f = $('modalBox').querySelector('button,a,input'); if(f) f.focus(); }
 function closeModal(){ $('modal').classList.remove('show'); }
 var toastT;
-function toast(m){ var o = document.querySelector('.toast'); if(o) o.remove(); var t = document.createElement('div'); t.className = 'toast'; t.setAttribute('role', 'status'); t.textContent = m; document.body.appendChild(t); clearTimeout(toastT); toastT = setTimeout(function(){ t.remove(); }, 3000); }
+// btn／act：toast 上的動作按鈕（例如「復原」），有按鈕時多停留到 10 秒
+function toast(m, btn, act){ var o = document.querySelector('.toast'); if(o) o.remove(); var t = document.createElement('div'); t.className = 'toast'; t.setAttribute('role', 'status'); t.textContent = m; if(btn){ var k = document.createElement('button'); k.className = 'tbtn'; k.setAttribute('data-act', act); k.textContent = btn; t.appendChild(k); } document.body.appendChild(t); clearTimeout(toastT); toastT = setTimeout(function(){ t.remove(); }, btn ? 10000 : 3000); }
 var WARN_HTML = '<h2>⚠ 使用警語</h2><ul>' +
   '<li>到期日只依你輸入的「第一期到期日」與週期推算，<b>實際繳費期限、金額、遇假日是否順延，以帳單與發卡、收費機構的通知為準</b>。帳單日期有變動時請自己修改。</li>' +
   '<li>到「🔔 提醒」開啟<b>推播</b>後，網頁關著也會提醒；推播經過瀏覽器的推播服務，手機省電、關閉通知或瀏覽器資料被清除時可能收不到，<b>不保證一定送達</b>。重要帳單建議同時下載行事曆檔加進手機行事曆。iPhone 要先加入主畫面才能收推播。</li>' +
@@ -397,6 +398,10 @@ var ACT = {
   catDel:function(ds){ var used = S.bills.filter(function(b){ return b.cat === ds.id; }).length; S.cats = D.setCustomCats(S.cats.filter(function(c){ return c[0] !== ds.id; })); if(used) S.bills = S.bills.map(function(b){ if(b.cat !== ds.id) return b; var c = JSON.parse(JSON.stringify(b)); c.cat = 'other'; return c; }); save(); refresh(); openSettings(); toast(used ? '已刪除，' + used + ' 張帳單改成「其他」' : '已刪除'); },
   backup:function(){ download('帳單繳費提醒備份-' + today() + '.json', JSON.stringify({app:'bill-due-reminder', v:2, saved:new Date().toISOString(), state:{bills:S.bills, prefs:S.prefs, cats:S.cats}}, null, 1), 'application/json'); },
   restore:function(){ $('restoreFile').click(); },
+  clearBills:function(){ if(!S.bills.length) return; var paid = D.history(S.bills).length; openModal('<h2>🗑 清除全部帳單？</h2><p>會刪掉這台裝置上的 <b>' + S.bills.length + '</b> 張帳單' + (paid ? '和 <b>' + paid + '</b> 筆繳費紀錄' : '') + '。預設提醒、自己新增的付款項目和推播設定會保留' + (S.push.on ? '（伺服器上的提醒時間也會一起清掉）' : '') + '。</p><p class="small">刪掉之後 10 秒內可以按「復原」救回來；想留著的話先下載備份檔。</p><div class="vstack"><button class="btn red" data-act="clearBillsYes">確定清除</button><button class="btn alt" data-act="backup">⬇ 先下載備份檔</button><button class="btn alt" data-act="close">取消</button></div>'); },
+  clearBillsYes:function(){ var old = S.bills; V.undoBills = old; clearTimeout(V.undoT); V.undoT = setTimeout(function(){ V.undoBills = null; }, 10000); S.bills = []; save(); closeModal(); refresh(); toast('已清除 ' + old.length + ' 張帳單', '↩ 復原', 'undoClear'); },
+  undoClear:function(){ if(!V.undoBills) return toast('已經超過 10 秒，不能復原了'); S.bills = V.undoBills; V.undoBills = null; save(); refresh(); toast('已復原 ' + S.bills.length + ' 張帳單'); },
+  clearForm:function(){ var f = $('billForm'); if(!f) return; var e = f.elements; e.name.value = ''; e.amount.value = ''; e.varies.checked = false; e.auto.checked = false; e.note.value = ''; e.cycle.value = 'm1'; e.cat.value = 'other'; V.lastCat = 'other'; e.start.value = today(); e.lead.value = S.prefs.lead; if($('newCat')) $('newCat').hidden = true; e.name.focus(); toast('已清空，可以重新填'); },
   wipe:function(){ openModal('<h2>清除全部資料？</h2><p>這台裝置上的帳單與繳費紀錄都會刪掉，無法復原。建議先下載備份檔。</p><div class="vstack"><button class="btn red" data-act="wipeYes">確定清除</button><button class="btn alt" data-act="close">取消</button></div>'); },
   wipeYes:function(){ if(S.push.on) pushOff(); lsDel('state'); S = defaults(); D.setCustomCats([]); mirror(); closeModal(); render(); toast('已清除'); },
   install:function(){

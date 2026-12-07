@@ -45,3 +45,14 @@ self.addEventListener('fetch', (event) => {
       .catch(() => caches.match(event.request, { ignoreSearch: true }))
   );
 });
+
+// 點通知就打開（或切回）工具
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((list) => {
+      for (const c of list) { if ('focus' in c) return c.focus(); }
+      return self.clients.openWindow('./index.html');
+    })
+  );
+});

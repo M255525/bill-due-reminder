@@ -27,6 +27,10 @@ try:
         ctx.route('**/visitor-badge.laobi.icu/**', lambda r: r.abort())
         # 擋掉意見回饋後端（測試不寫進使用者回饋收集箱）
         ctx.route('https://script.google.com/macros/s/AKfycbw9fE*/**', lambda r: r.abort())
+        ctx.add_init_script("window.BDR_TODAY = '2026-12-07'")
+        # 無頭瀏覽器一律拒絕通知，改用假的 Notification 驗流程
+        ctx.add_init_script("""(function(){ var F = function(t, o){ (window._notes = window._notes || []).push(t); }; F.permission = 'default';
+          F.requestPermission = function(){ F.permission = 'granted'; return Promise.resolve('granted'); }; window.Notification = F; })();""")
         pg = ctx.new_page(); errs = []
         pg.on('pageerror', lambda e: errs.append(str(e)))
         pg.goto(BASE); pg.wait_for_timeout(700)
@@ -55,15 +59,69 @@ try:
         ok('大字', pg.evaluate("document.documentElement.dataset.fsize") == 'xl')
         pg.click('[data-fontsize=m]'); pg.click('[data-act=close]')
 
-        # ---------- 主功能（範本的範例，換成這個工具的功能測試） ----------
-        q = pg.locator('[data-f=qty]'); q.fill(''); q.type('3')
-        pg.fill('[data-f=price]', '200'); pg.fill('[data-f=discount]', '10')
-        ok('輸入時焦點還在', pg.evaluate("document.activeElement.dataset.f") == 'discount')
-        ok('結果即時更新', '540' in pg.inner_text('#result'), pg.inner_text('#result'))
-        pg.fill('[data-f=discount]', ''); pg.press('[data-f=discount]', 'Tab')
-        ok('空白欄位離開後整理回合法值', pg.input_value('[data-f=discount]') == '0')
+        # ---------- 主功能 ----------
+        ok('空的時候有引導', pg.locator('#panel-due .empty [data-act=add]').count() == 1)
+        # 新增帳單：常見按鈕帶入
+        pg.click('#panel-due [data-act=add]')
+        pg.click('.chipq:has-text("房租")')
+        ok('常見帳單帶入名稱類別週期', pg.input_value('#billForm [name=name]') == '房租' and pg.input_value('#billForm [name=cat]') == 'home' and pg.input_value('#billForm [name=cycle]') == 'm1')
+        pg.fill('#billForm [name=amount]', '16000'); pg.fill('#billForm [name=start]', '2026-12-05'); pg.fill('#billForm [name=lead]', '3')
+        pg.click('[data-act=saveBill]'); pg.wait_for_timeout(200)
+        ok('新增後出現收據', pg.locator('#panel-due .slip').count() >= 2)
+        first = pg.locator('#panel-due .slip').first
+        ok('12/5 的房租標逾期', 'st-overdue' in first.get_attribute('class') and '逾期 2 天' in first.inner_text(), first.inner_text())
+        ok('待繳分頁徽章紅色', pg.locator('#badge-due.red').count() == 1 and pg.inner_text('#badge-due') == '1')
+        ok('逾期警示', pg.locator('#panel-due .alarm').count() == 1)
+        # 名稱空白擋下
+        pg.click('#panel-due .bar.sub [data-act=add]'); pg.click('[data-act=saveBill]')
+        ok('沒填名稱不能存', pg.locator('#modal.show #billForm').count() == 1); pg.click('#modalBox [data-act=close]')
+        # 記錄繳費
+        pg.click('#panel-due .slip[data-due="2026-12-05"] [data-act=pay]')
+        pg.fill('#payForm [name=amount]', '15800'); pg.fill('#payForm [name=on]', '2026-12-06')
+        pg.click('[data-act=payYes]'); pg.wait_for_timeout(200)
+        ok('繳了之後換下一期', pg.locator('#panel-due .slip[data-due="2026-12-05"]').count() == 0 and pg.locator('#panel-due .slip[data-due="2027-01-05"]').count() == 1)
+        ok('逾期歸零', pg.locator('#panel-due .alarm').count() == 0)
+        # 繳費紀錄
+        pg.click('[data-tab=hist]')
+        ok('紀錄一筆、晚繳 1 天', pg.locator('#panel-hist tbody tr').count() == 1 and '晚 1 天' in pg.inner_text('#panel-hist') and '15,800' in pg.inner_text('#panel-hist'))
+        with pg.expect_download() as dl: pg.click('#panel-hist [data-act=csv]')
+        cpath = os.path.join(SHOTS, 'hist.csv'); dl.value.save_as(cpath)
+        ok('CSV 有紀錄', '房租' in open(cpath, encoding='utf-8-sig').read())
+        # 月曆
+        pg.click('[data-tab=cal]')
+        ok('月曆本月', '2026 年 12 月' in pg.inner_text('#panel-cal') and pg.locator('#panel-cal .chip.st-paid').count() == 1)
+        pg.click('#panel-cal [data-act=mnext]')
+        ok('下個月有房租', '2027 年 1 月' in pg.inner_text('#panel-cal') and pg.locator('#panel-cal .chip').count() == 1)
+        pg.click('#panel-cal [data-act=mnow]')
+        # 取消紀錄
+        pg.click('#panel-cal .chip.st-paid'); pg.click('[data-act=unpayYes]'); pg.wait_for_timeout(150)
+        ok('取消紀錄後回到逾期', pg.locator('#panel-cal .chip.st-overdue').count() == 1)
+        # 範例
+        pg.click('[data-act=settings]')
+        if pg.locator('#modalBox details[data-sec=data][open]').count() == 0: pg.click('#modalBox details[data-sec=data] > summary')
+        pg.click('#modalBox [data-act=sample]'); pg.click('[data-act=sampleYes]'); pg.wait_for_timeout(200)
+        pg.click('[data-tab=bills]')
+        ok('範例 8 張帳單', pg.locator('#panel-bills .brow').count() == 8)
+        ok('一年花費長條', pg.locator('#panel-bills .bars .br').count() >= 5)
+        ok('Google 日曆連結', 'calendar.google.com/calendar/render' in (pg.locator('#panel-bills .brow a').first.get_attribute('href') or ''))
+        # 修改＋暫停
+        pg.click('#panel-bills .brow:has-text("影音串流訂閱") [data-act=edit]')
+        pg.check('#billForm [name=paused]'); pg.click('[data-act=saveBill]'); pg.wait_for_timeout(150)
+        ok('暫停的帳單標示', '暫停中' in pg.inner_text('#panel-bills .brow:has-text("影音串流訂閱")'))
+        # 刪除
+        pg.click('#panel-bills .brow:has-text("影音串流訂閱") [data-act=edit]'); pg.click('[data-act=delAsk]'); pg.click('[data-act=delYes]'); pg.wait_for_timeout(150)
+        ok('刪除', pg.locator('#panel-bills .brow').count() == 7)
+        # 提醒：ics、通知
+        pg.click('[data-tab=remind]')
+        with pg.expect_download() as dl: pg.click('#panel-remind [data-act=ics]')
+        ipath = os.path.join(SHOTS, 'bills.ics'); dl.value.save_as(ipath)
+        itxt = open(ipath, encoding='utf-8').read()
+        ok('行事曆檔', itxt.startswith('BEGIN:VCALENDAR') and itxt.count('BEGIN:VEVENT') > 20 and 'BEGIN:VALARM' in itxt)
+        pg.click('#panel-remind [data-act=notifyOn]'); pg.wait_for_timeout(400)
+        ok('開啟通知', pg.evaluate("window._tool.S.notify") is True and '已開啟' in pg.inner_text('#nstate'))
+        ok('今天的通知已記錄、不重發', pg.evaluate("Object.keys(window._tool.S.sent).length") > 0 and pg.evaluate("window._tool.runNotify()") == 0)
         pg.reload(); pg.wait_for_timeout(400)
-        ok('重新整理後資料還在', pg.input_value('[data-f=qty]') == '3')
+        ok('重新整理後資料還在', pg.evaluate("window._tool.S.bills.length") == 7)
 
         # 備份還原
         pg.click('[data-act=settings]')
@@ -71,13 +129,14 @@ try:
         with pg.expect_download() as dl: pg.click('[data-act=backup]')
         path = os.path.join(SHOTS, 'backup.json'); dl.value.save_as(path)
         j = json.load(open(path, encoding='utf-8'))
-        ok('備份檔格式', j.get('app') == 'bill-due-reminder' and j['state']['input']['qty'] == 3)
+        ok('備份檔格式', j.get('app') == 'bill-due-reminder' and len(j['state']['bills']) == 7)
         pg.click('[data-act=wipe]'); pg.click('[data-act=wipeYes]')
-        ok('清除後回到預設', pg.input_value('[data-f=qty]') != '3')
+        ok('清除後是空的', pg.evaluate("window._tool.S.bills.length") == 0)
         pg.click('[data-act=settings]')
         if pg.locator('#modalBox details[data-sec=data][open]').count() == 0: pg.click('#modalBox details[data-sec=data] > summary')
         pg.set_input_files('#restoreFile', path); pg.wait_for_timeout(300)
-        ok('從備份還原', pg.input_value('[data-f=qty]') == '3')
+        ok('從備份還原', pg.evaluate("window._tool.S.bills.length") == 7)
+        pg.click('[data-tab=due]')
 
         # ---------- PWA、手冊、列印 ----------
         pg.wait_for_timeout(800)
@@ -96,9 +155,14 @@ try:
 
         # ---------- 手機寬度 ----------
         pg.set_viewport_size({'width': 390, 'height': 800}); pg.wait_for_timeout(200)
-        ok('390px 不橫向捲動', pg.evaluate("document.documentElement.scrollWidth <= 391"))
-        pg.screenshot(path=os.path.join(SHOTS, 'mobile.png'), full_page=True)
-        pg.set_viewport_size({'width': 1280, 'height': 900}); pg.screenshot(path=os.path.join(SHOTS, 'desktop.png'), full_page=True)
+        for t in ('due', 'cal', 'bills', 'hist', 'remind'):
+            pg.click('[data-tab=%s]' % t); pg.wait_for_timeout(100)
+            ok('390px 不橫向捲動（%s）' % t, pg.evaluate("document.documentElement.scrollWidth <= 391"))
+            pg.screenshot(path=os.path.join(SHOTS, 'mobile-%s.png' % t), full_page=True)
+        pg.click('[data-tab=due]')
+        pg.set_viewport_size({'width': 1280, 'height': 900})
+        for t in ('due', 'cal', 'bills'):
+            pg.click('[data-tab=%s]' % t); pg.wait_for_timeout(100); pg.screenshot(path=os.path.join(SHOTS, 'desktop-%s.png' % t), full_page=True)
         ok('全程沒有 JS 錯誤', not errs, errs)
         b.close()
 finally:

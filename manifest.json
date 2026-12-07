@@ -1,0 +1,16 @@
+{
+  "name": "帳單繳費提醒",
+  "short_name": "帳單繳費提醒",
+  "description": "登記水電瓦斯、信用卡、保險、訂閱等帳單，自動算下次到期日、到期前提醒、記錄繳費",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#FBF0E6",
+  "theme_color": "#8A3B24",
+  "lang": "zh-TW",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

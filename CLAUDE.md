@@ -4,7 +4,7 @@
 
 - 純靜態：`index.html`（CSS）＋`data.js`（計算引擎 `window.BDR`，node 可 require）＋`app.js`（畫面）＋`watermark.js`（`TOOL_WATERMARK` 馬克老師浮水印，列印用）＋`manual.html`＋PWA。
 - 本機預覽 port **8936**（`.claude/launch.json` 的 `bill-due-reminder`）。visitor-badge `m255525.billduereminder`（手冊 `.manual`）。
-- 尚未上線。上線後在這裡記網址與日期；改版要升 `service-worker.js` 的 `CACHE_NAME` 再 push。
+- **2026-12-07 已上線** <https://m255525.github.io/bill-due-reminder/>（`publish.mjs`：建 repo＋push → 開 Pages → 補 master 部署規則 → workflow_dispatch）。程式牆 `REPO_META`、github-dashboard、AI 工具導航已登記。改版後升 `service-worker.js` 的 `CACHE_NAME` 再 push。
 
 ## 規則
 - 帳單 `{id,name,cat,amount,varies,cycle(m1/m2/m3/m6/y1/once),start(第一期到期日),lead(提前天數 0～60),auto,note,paused,paid:{到期日:{on,amount,note}}}`；`normBill` 整理所有輸入。

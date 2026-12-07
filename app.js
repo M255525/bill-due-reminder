@@ -226,7 +226,7 @@ var WARN_HTML = '<h2>⚠ 使用警語</h2><ul>' +
   '<li>這是網頁工具，沒有伺服器在背景發通知：<b>網頁沒開就不會提醒</b>。要確保被提醒，請到「🔔 提醒」下載行事曆檔加進手機行事曆。</li>' +
   '<li>資料只存在這台裝置的瀏覽器，不會上傳；清除瀏覽器資料就會不見，換裝置前請先在 ⚙ 下載備份檔。</li>' +
   '<li>請不要在備註填信用卡卡號、帳號密碼、驗證碼等敏感資料。</li>' +
-  '<li>範例帳單的名稱與金額都是虛構的；本工具不提供任何繳費、轉帳功能，與任何銀行、電信、水電瓦斯公司或行事曆服務無隸屬或合作關係，提到的服務名稱為其所有者的商標。</li></ul>';
+  '<li>範例帳單的名稱與金額都是虛構的；本工具不提供任何繳費、轉帳功能，與任何銀行、電信、水電瓦斯公司或行事曆、通訊服務（例如 Google 日曆、Apple 行事曆、Outlook、LINE）無隸屬或合作關係，這些名稱為其所有者的商標。</li></ul>';
 function showWarn(){ openModal(WARN_HTML + '<div class="vstack"><button class="btn" data-act="close">我知道了</button></div>'); }
 function sec(id, title, val, body){ return '<details class="set-sec" data-sec="' + id + '"><summary><span class="sst">' + title + '</span><span class="ssv">' + esc(val) + '</span></summary><div class="set-body">' + body + '</div></details>'; }
 function openSettings(){

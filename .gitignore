@@ -3,3 +3,7 @@ build/
 dist/
 *.bak
 tools/_shots/
+worker/.wrangler/
+worker/node_modules/
+worker/.dev.vars
+*.secret.json

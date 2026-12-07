@@ -173,6 +173,15 @@ th{background:var(--main);color:var(--on-main)}
 .r{text-align:right}
 .late{font-size:.75rem;color:var(--bad);font-weight:700}
 /* 提醒 */
+.ok-txt{color:var(--ok)}
+.newcat{background:#F3F6F1;border:1.5px dashed var(--main);border-radius:.5rem;padding:.6rem .7rem}
+.nc-row{display:grid;grid-template-columns:5rem 1fr auto auto;gap:.5rem;align-items:end;margin-top:.3rem}
+.nc-row input#ncIcon{text-align:center;font-size:1.2rem}
+.emo{display:flex;flex-wrap:wrap;gap:.3rem;margin-top:.45rem}
+.emo .chipq{min-height:2.1rem;padding:.1rem .45rem;font-size:1.05rem}
+.catrow{display:flex;align-items:center;justify-content:space-between;gap:.5rem;background:var(--paper);border:1.5px solid var(--line);border-radius:.4rem;padding:.35rem .6rem}
+.catrow small{display:block;font-size:.76rem;color:var(--sub)}
+@media (max-width:600px){.nc-row{grid-template-columns:4.2rem 1fr}.nc-row .btn{grid-column:auto}}
 .card.tip{border-left:6px solid var(--warn)}
 .card ul{padding-left:1.2em}
 /* 表單 */

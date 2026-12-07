@@ -23,14 +23,22 @@ var V = {tab:lsGet('tab') || 'due', ym:today().slice(0, 7), hf:''};
 if(!TABS.some(function(t){ return t[0] === V.tab; })) V.tab = 'due';
 
 /* ---------- 資料 ---------- */
-function defaults(){ return {bills:[], sent:{}, notify:false}; }
+// prefs：預設提前天數、提醒時間；cats：自己新增的付款項目；push：這支手機的推播狀態（key 只在手機上，伺服器存雜湊）
+function defaults(){ return {bills:[], prefs:{lead:3, time:'09:00'}, cats:[], push:{on:false, key:''}}; }
 function clean(s){
   s = s && typeof s === 'object' ? s : {};
-  var t = today();
-  return {bills:(Array.isArray(s.bills) ? s.bills : []).slice(0, 200).map(function(b){ return D.normBill(b, t); }), sent:s.sent && typeof s.sent === 'object' ? s.sent : {}, notify:!!s.notify};
+  var t = today(), p = s.prefs || {};
+  var cats = D.setCustomCats(s.cats);       // 要先登記自訂項目，帳單的類別才不會被改成「其他」
+  var push = s.push && typeof s.push === 'object' ? s.push : {};
+  return {
+    bills:(Array.isArray(s.bills) ? s.bills : []).slice(0, 200).map(function(b){ return D.normBill(b, t); }),
+    prefs:{lead:p.lead === '' || p.lead == null || !isFinite(Number(p.lead)) ? 3 : Math.max(0, Math.min(60, Math.round(Number(p.lead)))), time:/^([01]\d|2[0-3]):[0-5]\d$/.test(p.time) ? p.time : '09:00'},
+    cats:cats,
+    push:{on:!!push.on, key:/^[A-Za-z0-9_-]{32,64}$/.test(push.key || '') ? push.key : ''}
+  };
 }
 var S = clean(lsJson('state', null));
-function save(){ lsSet('state', JSON.stringify(S)); }
+function save(){ lsSet('state', JSON.stringify(S)); mirror(); schedulePushSync(); }
 function billById(id){ for(var i = 0; i < S.bills.length; i++) if(S.bills[i].id === id) return S.bills[i]; return null; }
 function putBill(b){ var i = S.bills.findIndex(function(x){ return x.id === b.id; }); if(i >= 0) S.bills[i] = b; else S.bills.push(b); save(); }
 
@@ -39,7 +47,7 @@ function render(){
   var h ='<div class="print-head"><h1>帳單繳費提醒</h1><div class="small">列印日期 ' + today() + '</div></div>' +
     '<div class="bar"><h1><span class="seal">繳</span>帳單繳費提醒<small>登記帳單一次，自動算每期到期日、到期前提醒、記下繳了沒</small></h1>' +
     '<a class="ibtn noprint" href="manual.html">📖 操作手冊</a><button class="ibtn" data-act="print">🖨 列印</button><button class="ibtn" data-act="settings" aria-label="常用設定">⚙</button></div>' +
-    '<p class="warn-line">到期日只依你輸入的日期推算，實際期限與金額以帳單為準；資料只存在這台裝置。<button data-act="warn">⚠ 使用警語</button></p>' +
+    '<p class="warn-line">到期日只依你輸入的日期推算，實際期限與金額以帳單為準；帳單資料只存在這台裝置。<button data-act="warn">⚠ 使用警語</button></p>' +
     '<nav class="tabs" role="tablist">' + TABS.map(function(t){ return '<button role="tab" data-tab="' + t[0] + '" aria-selected="' + (V.tab === t[0]) + '">' + t[1] + '<span class="tbadge" id="badge-' + t[0] + '"></span></button>'; }).join('') + '</nav>' +
     TABS.map(function(t){ return '<section class="panel" data-p="' + t[0] + '" id="panel-' + t[0] + '"' + (V.tab === t[0] ? '' : ' hidden') + '></section>'; }).join('') +
     '<footer class="foot">👤 創作者 Mark Tsai（蔡豐全）・<a href="manual.html">📖 操作手冊</a>・<a href="#" data-act="warn">⚠ 使用警語</a>' + (standalone ? '' : '・<a href="#" data-act="install">📲 加入主畫面</a>') +
@@ -146,18 +154,31 @@ function histHTML(){
 }
 
 /* ---------- 提醒 ---------- */
-function notifState(){ if(!('Notification' in window)) return 'none'; return Notification.permission; }
+function pushSupport(){ return 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window && location.protocol !== 'file:'; }
+function fmtTime(ms){ var d = new Date(ms); return (d.getMonth() + 1) + '/' + d.getDate() + '（週' + '日一二三四五六'.charAt(d.getDay()) + '）' + ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2); }
 function remindHTML(){
-  var ns = notifState();
-  var nsTxt = ns === 'none' ? '這個瀏覽器不支援通知' : ns === 'denied' ? '已被封鎖（要到瀏覽器網站設定裡改成允許）' : ns === 'granted' ? (S.notify ? '已開啟' : '已允許，但目前關閉') : '還沒開啟';
-  return '<div class="card tip"><h3>先說清楚：網頁沒開就不會叫</h3><p>這是一個不用註冊、資料不上傳的網頁工具，<b>沒有伺服器幫你在背景發通知</b>。要確保關掉網頁也會被提醒，請用下面第 ① 種：把到期日放進手機或電腦內建的行事曆，由行事曆在到期前叫你。</p></div>' +
-    '<div class="card"><h3>① 加到手機行事曆（最推薦）</h3><p>下載一個 .ics 行事曆檔，裡面是未來 12 個月每一期的到期日，每期有兩個提醒：<b>提前 N 天早上 9 點</b>（N 是每張帳單自己設的天數）和<b>到期當天早上 9 點</b>。</p>' +
-      '<ul class="small"><li>iPhone：下載後點開檔案 →「加入全部」。</li><li>Android／電腦：用 Google 日曆網頁版「設定 → 匯入」選這個檔案，或用 Outlook 直接開啟。</li><li>改了帳單或繳費後，可以再下載一次；同一期重複匯入會沿用同一個識別碼，多數行事曆會更新而不是重複新增。</li></ul>' +
-      '<div class="btns"><button class="btn" data-act="ics"' + (S.bills.length ? '' : ' disabled') + '>📅 下載行事曆檔（.ics）</button></div>' +
+  var p = S.prefs, sup = pushSupport(), denied = sup && Notification.permission === 'denied';
+  var st = V.push || {};
+  var pushBody;
+  if(!sup) pushBody = '<p class="alarm">這個瀏覽器收不到推播。' + (ios ? '<b>iPhone／iPad 要先「加入主畫面」（iOS 16.4 以上），再從主畫面的圖示打開這個工具</b>，才能開啟推播。' : '請改用 Chrome、Edge、Firefox 或 Samsung 網際網路瀏覽器開啟。') + 'LINE、Facebook 裡面開的網頁也收不到，請用「以瀏覽器開啟」。</p>';
+  else if(denied) pushBody = '<p class="alarm">通知權限被封鎖了。請到瀏覽器的網站設定，把這個網站的「通知」改成允許，再回來按開啟。</p>';
+  else if(S.push.on) pushBody = '<p>狀態：<b class="ok-txt" id="pstate">✅ 已開啟</b>' + (st.count != null ? '・已排好 <b>' + st.count + '</b> 個提醒' + (st.next ? '，下一次 <b>' + fmtTime(st.next) + '</b>' : '') : '') + '</p>' +
+    '<div class="btns"><button class="btn alt" data-act="pushTest">📨 傳一則測試推播</button><button class="btn alt" data-act="pushSyncNow">🔄 重新同步</button><button class="btn alt" data-act="pushOff">關閉推播</button></div>';
+  else pushBody = '<p>狀態：<b id="pstate">還沒開啟</b></p><div class="btns"><button class="btn" data-act="pushOn">🔔 開啟推播</button></div>';
+  return '<div class="card"><h3>⏰ 預設提醒</h3><div class="row f2">' +
+      '<label class="fld">預設提前幾天提醒<input type="number" inputmode="numeric" min="0" max="60" step="1" data-pref="lead" value="' + p.lead + '"><small>新增帳單時自動帶入，每張帳單還是可以自己改（0＝只在到期當天提醒）</small></label>' +
+      '<label class="fld">提醒時間<input type="time" data-pref="time" value="' + p.time + '"><small>推播與行事曆檔都在這個時間提醒</small></label></div>' +
+      '<div class="btns"><button class="btn alt" data-act="leadAll"' + (S.bills.length ? '' : ' disabled') + '>把 ' + p.lead + ' 天套用到全部 ' + S.bills.length + ' 張帳單</button></div></div>' +
+    '<div class="card"><h3>🔔 推播通知（網頁關著也會叫）</h3>' +
+      '<p>開啟後，每一期還沒繳的帳單會在 <b>提前 N 天</b>、<b>到期當天</b>、<b>到期隔天（還沒記錄繳費才叫）</b>的 <b>' + p.time + '</b> 推播到這支手機或電腦。記錄繳費、修改帳單後會自動更新。</p>' +
+      pushBody +
+      '<p class="small">🔒 只有「哪些時間要提醒」和這台裝置的推播位址會存到推播伺服器（Cloudflare）；<b>帳單名稱、金額都不上傳</b>，通知內容是推播到了以後由這台裝置自己讀帳單產生的。每台裝置要各自開啟。180 天沒有使用會自動刪除。</p>' +
+      '<p class="small">推播會經過瀏覽器的推播服務（Google、Apple、Mozilla、Microsoft），手機省電模式、關閉通知或瀏覽器被清除時可能收不到，<b>不保證一定送達</b>；重要的帳單建議同時加到行事曆。</p></div>' +
+    '<div class="card"><h3>📅 加到手機行事曆</h3><p>下載 .ics 行事曆檔：未來 12 個月每一期的到期日，各有兩個提醒（提前 N 天的 ' + p.time + '、到期當天 ' + p.time + '）。</p>' +
+      '<ul class="small"><li>iPhone：下載後點開檔案 →「加入全部」。</li><li>Android／電腦：用 Google 日曆網頁版「設定 → 匯入」選這個檔案，或用 Outlook 直接開啟。</li><li>改了帳單或繳費後，可以再下載一次；同一期沿用同一個識別碼，多數行事曆會更新而不是重複新增。</li></ul>' +
+      '<div class="btns"><button class="btn alt" data-act="ics"' + (S.bills.length ? '' : ' disabled') + '>📅 下載行事曆檔（.ics）</button></div>' +
       '<p class="small">也可以在「📒 我的帳單」每一張旁邊按「＋Google 日曆」，一次加一張（每月重複；29～31 號的帳單只加一次，因為各家行事曆對「月底」的算法不同）。</p></div>' +
-    '<div class="card"><h3>② 打開網頁時跳通知</h3><p>開著這個網頁（或從主畫面打開）時，快到期、今天到期和逾期的帳單會跳出系統通知，每張帳單每天最多一次。</p><p>目前狀態：<b id="nstate">' + nsTxt + '</b></p>' +
-      '<div class="btns">' + (ns === 'none' || ns === 'denied' ? '' : S.notify && ns === 'granted' ? '<button class="btn alt" data-act="notifyOff">關閉通知</button><button class="btn alt" data-act="notifyTest">試發一則</button>' : '<button class="btn" data-act="notifyOn">🔔 開啟通知</button>') + '</div></div>' +
-    '<div class="card"><h3>③ 傳給自己或家人</h3><p>把接下來 30 天的待繳清單複製成文字，貼到 LINE、記事本或傳給幫忙繳費的家人。</p><div class="btns"><button class="btn alt" data-act="share">📋 複製待繳清單</button></div></div>';
+    '<div class="card"><h3>📋 傳給自己或家人</h3><p>把接下來 30 天的待繳清單複製成文字，貼到 LINE、記事本或傳給幫忙繳費的家人。</p><div class="btns"><button class="btn alt" data-act="share">📋 複製待繳清單</button></div></div>';
 }
 
 function aboutHTML(){
@@ -168,31 +189,52 @@ function aboutHTML(){
 
 /* ---------- 新增／修改帳單 ---------- */
 var QUICK = [['電費', 'power', 'm2'], ['水費', 'water', 'm2'], ['瓦斯費', 'gas', 'm2'], ['手機月租', 'phone', 'm1'], ['網路費', 'phone', 'm1'], ['信用卡', 'card', 'm1'], ['房租', 'home', 'm1'], ['房貸', 'home', 'm1'], ['保險費', 'insure', 'y1'], ['訂閱服務', 'sub', 'm1'], ['學費', 'edu', 'm6']];
+function quickList(){ return QUICK.concat(S.cats.map(function(c){ return [c[2], c[0], 'm1']; })); }
+function catOptions(v){
+  return D.allCats().map(function(c){ return '<option value="' + esc(c[0]) + '"' + (c[0] === v ? ' selected' : '') + '>' + esc(c[1] + ' ' + c[2]) + '</option>'; }).join('') +
+    '<option value="__new">➕ 新增付款項目…</option>';
+}
 function editBill(id){
-  var t = today(), b = id ? billById(id) : D.normBill({name:'', lead:3, start:t}, t), isNew = !id;
+  var t = today(), b = id ? billById(id) : D.normBill({name:'', lead:S.prefs.lead, start:t}, t), isNew = !id;
   if(!b) return;
-  var opt = function(list, v){ return list.map(function(x){ return '<option value="' + x[0] + '"' + (x[0] === v ? ' selected' : '') + '>' + (x.length > 2 && typeof x[2] === 'string' ? x[1] + ' ' + x[2] : x[1]) + '</option>'; }).join(''); };
+  var opt = function(list, v){ return list.map(function(x){ return '<option value="' + x[0] + '"' + (x[0] === v ? ' selected' : '') + '>' + x[1] + '</option>'; }).join(''); };
   openModal('<h2>' + (isNew ? '➕ 新增帳單' : '✏️ 修改帳單') + '</h2>' +
-    (isNew ? '<p class="small">常見帳單（週期只是常見情形，請以你的帳單為準）：</p><div class="quick">' + QUICK.map(function(q, i){ return '<button class="chipq" data-act="quick" data-i="' + i + '">' + D.catOf(q[1])[1] + ' ' + q[0] + '</button>'; }).join('') + '</div>' : '') +
+    (isNew ? '<p class="small">常見帳單（週期只是常見情形，請以你的帳單為準）：</p><div class="quick" id="quickBox">' + quickHTML() + '</div>' : '') +
     '<form id="billForm" class="row f2" autocomplete="off">' +
     '<label class="fld">帳單名稱<input name="name" maxlength="40" required value="' + esc(isNew ? '' : b.name) + '" placeholder="例如：住家電費"></label>' +
-    '<label class="fld">類別<select name="cat">' + opt(D.CATS, b.cat) + '</select></label>' +
+    '<label class="fld">付款項目<select name="cat">' + catOptions(b.cat) + '</select><small>沒有合適的？選最下面「➕ 新增付款項目」</small></label>' +
+    '<div class="newcat wide" id="newCat" hidden><b>➕ 新增付款項目</b><div class="nc-row"><label class="fld">圖示<input id="ncIcon" maxlength="4" value="🏷" aria-label="圖示（一個表情符號）"></label><label class="fld">項目名稱<input id="ncName" maxlength="12" placeholder="例如：寵物保險、管理費"></label><button type="button" class="btn" data-act="catAdd">新增</button><button type="button" class="btn alt" data-act="catCancel">取消</button></div><div class="emo">' +
+      ['🏷', '🐶', '🏢', '🅿️', '💊', '🏋️', '🎓', '🍼', '📰', '☁️', '💡', '🧹', '🎁', '🙏', '✈️', '📦'].map(function(e){ return '<button type="button" class="chipq" data-act="ncPick" data-e="' + e + '">' + e + '</button>'; }).join('') + '</div></div>' +
     '<label class="fld">每期金額（元）<input name="amount" type="number" inputmode="numeric" min="0" step="1" value="' + (isNew ? '' : b.amount) + '" placeholder="0"><small>不固定就填大約金額</small></label>' +
     '<label class="fld chk"><input type="checkbox" name="varies"' + (b.varies ? ' checked' : '') + '> 每期金額不固定（顯示「約」）</label>' +
     '<label class="fld">繳費週期<select name="cycle">' + opt(D.CYCLES, b.cycle) + '</select></label>' +
     '<label class="fld">' + (isNew ? '下一次（第一期）到期日' : '第一期到期日') + '<input name="start" type="date" required value="' + b.start + '"><small>之後每一期都從這天往後算；31 號遇小月用月底</small></label>' +
-    '<label class="fld">提前幾天提醒<input name="lead" type="number" inputmode="numeric" min="0" max="60" step="1" value="' + b.lead + '"><small>0～60 天</small></label>' +
+    '<label class="fld">提前幾天提醒<input name="lead" type="number" inputmode="numeric" min="0" max="60" step="1" value="' + b.lead + '"><small>預設 ' + S.prefs.lead + ' 天（在「🔔 提醒」改），0～60 天</small></label>' +
     '<label class="fld chk"><input type="checkbox" name="auto"' + (b.auto ? ' checked' : '') + '> 自動扣繳（提醒你確認帳戶餘額）</label>' +
     '<label class="fld wide">備註<input name="note" maxlength="200" value="' + esc(b.note) + '" placeholder="例如：用哪張卡繳、繳費方式（不要填卡號或密碼）"></label>' +
     (isNew ? '' : '<label class="fld chk wide"><input type="checkbox" name="paused"' + (b.paused ? ' checked' : '') + '> 暫停這張帳單（例如解約、停用，不再提醒但保留紀錄）</label>') +
     '</form><div class="vstack"><button class="btn" data-act="saveBill" data-id="' + (isNew ? '' : esc(b.id)) + '">💾 儲存</button>' +
     (isNew ? '' : '<button class="btn red" data-act="delAsk" data-id="' + esc(b.id) + '">🗑 刪除這張帳單</button>') + '<button class="btn alt" data-act="close">取消</button></div>');
+  V.lastCat = b.cat;
   if(isNew){ var f = $('billForm').elements.name; f.focus(); }
+}
+function quickHTML(){ return quickList().map(function(q, i){ return '<button class="chipq" data-act="quick" data-i="' + i + '">' + esc(D.catOf(q[1])[1] + ' ' + q[0]) + '</button>'; }).join(''); }
+// 新增付款項目（表單裡選「➕ 新增付款項目…」）
+function addCat(){
+  var name = $('ncName').value.trim().slice(0, 12), icon = Array.from($('ncIcon').value.trim()).slice(0, 2).join('') || '🏷';
+  if(!name){ $('ncName').focus(); toast('請填項目名稱'); return; }
+  var same = D.allCats().filter(function(c){ return c[2] === name; })[0];
+  var id = same ? same[0] : D.newCatId();
+  if(!same){ S.cats = D.setCustomCats(S.cats.concat([[id, icon, name]])); save(); }
+  var sel = $('billForm').elements.cat; sel.innerHTML = catOptions(id); sel.value = id; V.lastCat = id;
+  $('newCat').hidden = true; if($('quickBox')) $('quickBox').innerHTML = quickHTML();
+  toast(same ? '已經有「' + name + '」，幫你選好了' : '已新增付款項目「' + icon + ' ' + name + '」');
 }
 function saveBill(id){
   var f = $('billForm'); if(!f) return;
   var e = f.elements, name = e.name.value.trim();
   if(!name){ e.name.focus(); toast('請填帳單名稱'); return; }
+  if(e.cat.value === '__new'){ $('ncName').focus(); toast('請先新增付款項目，或選一個現有的'); return; }
   if(!D.isDate(e.start.value)){ e.start.focus(); toast('請選到期日'); return; }
   var old = id ? billById(id) : null, t = today();
   var b = D.normBill({id:id || undefined, name:name, cat:e.cat.value, amount:e.amount.value, varies:e.varies.checked, cycle:e.cycle.value, start:e.start.value, lead:e.lead.value, auto:e.auto.checked, note:e.note.value, paused:e.paused ? e.paused.checked : false, paid:old ? old.paid : {}}, t);
@@ -223,8 +265,8 @@ var toastT;
 function toast(m){ var o = document.querySelector('.toast'); if(o) o.remove(); var t = document.createElement('div'); t.className = 'toast'; t.setAttribute('role', 'status'); t.textContent = m; document.body.appendChild(t); clearTimeout(toastT); toastT = setTimeout(function(){ t.remove(); }, 3000); }
 var WARN_HTML = '<h2>⚠ 使用警語</h2><ul>' +
   '<li>到期日只依你輸入的「第一期到期日」與週期推算，<b>實際繳費期限、金額、遇假日是否順延，以帳單與發卡、收費機構的通知為準</b>。帳單日期有變動時請自己修改。</li>' +
-  '<li>這是網頁工具，沒有伺服器在背景發通知：<b>網頁沒開就不會提醒</b>。要確保被提醒，請到「🔔 提醒」下載行事曆檔加進手機行事曆。</li>' +
-  '<li>資料只存在這台裝置的瀏覽器，不會上傳；清除瀏覽器資料就會不見，換裝置前請先在 ⚙ 下載備份檔。</li>' +
+  '<li>到「🔔 提醒」開啟<b>推播</b>後，網頁關著也會提醒；推播經過瀏覽器的推播服務，手機省電、關閉通知或瀏覽器資料被清除時可能收不到，<b>不保證一定送達</b>。重要帳單建議同時下載行事曆檔加進手機行事曆。iPhone 要先加入主畫面才能收推播。</li>' +
+  '<li>帳單資料只存在這台裝置的瀏覽器，不會上傳；開啟推播時，只有「提醒的時間點」和推播位址存到推播伺服器（Cloudflare），帳單名稱與金額不上傳，關閉推播就刪除。清除瀏覽器資料帳單就會不見，換裝置前請先在 ⚙ 下載備份檔。</li>' +
   '<li>請不要在備註填信用卡卡號、帳號密碼、驗證碼等敏感資料。</li>' +
   '<li>範例帳單的名稱與金額都是虛構的；本工具不提供任何繳費、轉帳功能，與任何銀行、電信、水電瓦斯公司或行事曆、通訊服務（例如 Google 日曆、Apple 行事曆、Outlook、LINE）無隸屬或合作關係，這些名稱為其所有者的商標。</li></ul>';
 function showWarn(){ openModal(WARN_HTML + '<div class="vstack"><button class="btn" data-act="close">我知道了</button></div>'); }
@@ -233,6 +275,7 @@ function openSettings(){
   var xl = lsGet('fsize') === 'xl';
   openModal('<div class="bar"><h2 style="flex:1 1 0">⚙ 常用設定</h2><button class="ibtn" data-act="foldall">全部展開／收合</button></div>' +
     sec('data', '資料', S.bills.length + ' 張帳單・只存在這台裝置', '<p class="small">換電腦或手機前先下載備份檔，再到新裝置還原。</p><div class="vstack"><button class="btn" data-act="backup">下載備份檔</button><button class="btn alt" data-act="restore">從備份檔還原</button><button class="btn alt" data-act="sample">載入範例帳單</button><button class="btn red" data-act="wipe">清除全部資料</button></div><input type="file" id="restoreFile" accept=".json,application/json" hidden>') +
+    sec('cats', '我新增的付款項目', S.cats.length + ' 個', S.cats.length ? '<div class="vstack">' + S.cats.map(function(c){ var n = S.bills.filter(function(b){ return b.cat === c[0]; }).length; return '<div class="catrow"><span>' + esc(c[1] + ' ' + c[2]) + '<small>' + (n ? n + ' 張帳單使用中' : '沒有帳單使用') + '</small></span><button class="ibtn sm" data-act="catDel" data-id="' + esc(c[0]) + '">刪除</button></div>'; }).join('') + '</div><p class="small">刪除後，使用這個項目的帳單會改成「其他」。</p>' : '<p class="small">新增帳單時，在「付款項目」選最下面的「➕ 新增付款項目…」就能加自己的項目（例如管理費、寵物保險）。</p>') +
     sec('view', '顯示', xl ? '大字' : '標準字', '<div class="vstack"><button class="btn' + (xl ? ' alt' : '') + '" data-fontsize="m">標準字</button><button class="btn' + (xl ? '' : ' alt') + '" data-fontsize="xl">大字</button></div>') +
     sec('about', '關於本工具', '', '<p>👤 創作者 Mark Tsai（蔡豐全）<br><a href="manual.html#creator">創作者資料與聯絡方式</a></p><div class="vstack"><a class="btn alt" href="manual.html">📖 操作手冊</a><button class="btn alt" data-act="warn">⚠ 使用警語</button>' +
       (standalone ? '' : '<button class="btn alt" data-act="install">📲 加入主畫面</button>') + '</div><p class="small" style="margin-top:.5rem">訪客數 <img src="' + COUNTER + '" alt="訪客次數" height="20" loading="lazy" style="vertical-align:middle"></p>') +
@@ -250,7 +293,7 @@ function restoreFile(ev){
   var f = ev.target.files[0]; if(!f) return;
   var rd = new FileReader();
   rd.onload = function(){
-    try{ var j = JSON.parse(rd.result); if(j.app !== 'bill-due-reminder' || !j.state || !Array.isArray(j.state.bills)) throw 0; S = clean(j.state); save(); closeModal(); render(); toast('已還原 ' + S.bills.length + ' 張帳單'); }
+    try{ var j = JSON.parse(rd.result); if(j.app !== 'bill-due-reminder' || !j.state || !Array.isArray(j.state.bills)) throw 0; var keep = S.push; S = clean(j.state); S.push = keep; save(); closeModal(); render(); toast('已還原 ' + S.bills.length + ' 張帳單'); }
     catch(e){ toast('這不是帳單繳費提醒的備份檔'); }
   };
   rd.readAsText(f);
@@ -261,23 +304,62 @@ function copyText(t){
 }
 function stampNow(){ return new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+/, ''); }
 
-/* ---------- 通知（只在網頁開著時） ---------- */
-function runNotify(){
-  if(!S.notify || notifState() !== 'granted') return 0;
-  var t = today(), list = D.notifyList(S.bills, t, S.sent);
-  list.forEach(function(x){
-    S.sent[x.id + '@' + x.due + '@' + t] = 1;
-    var title = (x.st === 'overdue' ? '🔴 逾期：' : x.st === 'today' ? '⏰ 今天到期：' : '🔔 快到期：') + x.name;
-    var body = x.due + '（週' + D.weekday(x.due) + '）' + D.dayText(x.due, t) + '・' + (x.varies ? '約 ' : '') + M(x.amount) + (x.auto ? '・自動扣繳，請確認餘額' : '');
-    var opt = {body:body, tag:'bdr-' + x.id + '-' + x.due, icon:'icons/icon-192.png'};
-    if(navigator.serviceWorker && navigator.serviceWorker.controller) navigator.serviceWorker.ready.then(function(r){ return r.showNotification(title, opt); }).catch(function(){});
-    else try{ new Notification(title, opt); }catch(e){}
-  });
-  // 只留最近 90 天的已通知紀錄
-  var cut = D.addDays(t, -90);
-  Object.keys(S.sent).forEach(function(k){ if(k.slice(-10) < cut) delete S.sent[k]; });
-  save();
-  return list.length;
+/* ---------- 推播（Web Push，後端 worker/：只存提醒時間點） ---------- */
+var API = window.BDR_API || 'https://bill-due-reminder-push.content-workflow.workers.dev';
+function api(name, body){
+  return fetch(API + '/api/' + name, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body || {})})
+    .then(function(r){ return r.json().catch(function(){ return {}; }).then(function(j){ if(!r.ok) throw new Error(j.error || '連線失敗（' + r.status + '）'); return j; }); });
+}
+function newKey(){ var a = new Uint8Array(24); crypto.getRandomValues(a); return btoa(String.fromCharCode.apply(null, a)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }
+function times(){ return D.pushTimes(S.bills, Date.now(), S.prefs.time, 120); }
+function urlB64(s){ s = s.replace(/-/g, '+').replace(/_/g, '/'); while(s.length % 4) s += '='; var r = atob(s), o = new Uint8Array(r.length); for(var i = 0; i < r.length; i++) o[i] = r.charCodeAt(i); return o; }
+// service worker 收到推播時要讀帳單自己組通知，所以把狀態同步一份到 IndexedDB（SW 讀不到 localStorage）
+function idb(){ return new Promise(function(res, rej){ var q = indexedDB.open('bdr', 1); q.onupgradeneeded = function(){ q.result.createObjectStore('kv'); }; q.onsuccess = function(){ res(q.result); }; q.onerror = function(){ rej(q.error); }; }); }
+function mirror(){
+  if(!window.indexedDB) return Promise.resolve();
+  var v = {bills:S.bills, cats:S.cats, prefs:S.prefs, push:{on:S.push.on, key:S.push.key}, api:API};
+  return idb().then(function(db){ return new Promise(function(res){ var tx = db.transaction('kv', 'readwrite'); tx.objectStore('kv').put(JSON.parse(JSON.stringify(v)), 'state'); tx.oncomplete = function(){ db.close(); res(); }; tx.onerror = function(){ db.close(); res(); }; }); }).catch(function(){});
+}
+var syncT = null;
+function schedulePushSync(){ if(!S.push.on) return; clearTimeout(syncT); syncT = setTimeout(pushSync, 1200); }
+function pushSync(){
+  clearTimeout(syncT);
+  if(!S.push.on || !S.push.key) return Promise.resolve();
+  return api('sync', {key:S.push.key, times:times()}).then(function(r){ V.push = r; V.pushErr = ''; updatePushState(); return r; })
+    .catch(function(e){ V.pushErr = e.message; if(/重新開啟/.test(e.message)){ S.push.on = false; lsSet('state', JSON.stringify(S)); mirror(); refresh(); } updatePushState(); });
+}
+function updatePushState(){
+  var el = $('pstate'); if(!el || !S.push.on) return;
+  var st = V.push || {};
+  el.textContent = V.pushErr ? '⚠ 同步失敗：' + V.pushErr : '✅ 已開啟';
+  if(!V.pushErr && st.count != null){ var p = el.parentNode; p.innerHTML = '狀態：<b class="ok-txt" id="pstate">✅ 已開啟</b>・已排好 <b>' + st.count + '</b> 個提醒' + (st.next ? '，下一次 <b>' + fmtTime(st.next) + '</b>' : ''); }
+}
+function pushOn(){
+  if(!pushSupport()){ refresh(); return; }
+  toast('正在開啟推播…');
+  Notification.requestPermission().then(function(p){
+    if(p !== 'granted') throw new Error('沒有允許通知');
+    return Promise.all([navigator.serviceWorker.register('service-worker.js').then(function(){ return navigator.serviceWorker.ready; }), api('config')]);
+  }).then(function(a){
+    var reg = a[0], vapid = a[1].vapid;
+    return reg.pushManager.getSubscription().then(function(old){ return old || reg.pushManager.subscribe({userVisibleOnly:true, applicationServerKey:urlB64(vapid)}); });
+  }).then(function(sub){
+    if(!S.push.key) S.push.key = newKey();
+    return api('subscribe', {key:S.push.key, subscription:sub.toJSON(), times:times()});
+  }).then(function(r){
+    S.push.on = true; V.push = r; V.pushErr = ''; lsSet('state', JSON.stringify(S)); mirror(); refresh();
+    toast('已開啟推播，排好 ' + r.count + ' 個提醒');
+  }).catch(function(e){ refresh(); toast('沒有開成：' + e.message); });
+}
+function pushOff(){
+  var k = S.push.key;
+  S.push.on = false; lsSet('state', JSON.stringify(S)); mirror(); refresh();
+  api('unsubscribe', {key:k}).catch(function(){});
+  if(navigator.serviceWorker) navigator.serviceWorker.getRegistration().then(function(r){ return r && r.pushManager.getSubscription(); }).then(function(s){ if(s) s.unsubscribe(); }).catch(function(){});
+  toast('已關閉推播，伺服器上的提醒時間也刪掉了');
+}
+function pushTest(){
+  api('test', {key:S.push.key}).then(function(r){ toast(r.sent ? '已送出，幾秒內會跳出通知' : '推播服務沒有收下，請關閉再重新開啟推播'); }).catch(function(e){ toast(e.message); });
 }
 
 /* ---------- 事件 ---------- */
@@ -298,7 +380,7 @@ var ACT = {
   mnext:function(){ V.ym = D.addMonths(V.ym + '-01', 1).slice(0, 7); refresh(); },
   mnow:function(){ V.ym = today().slice(0, 7); refresh(); },
   share:function(){ copyText(D.shareText(S.bills, today(), 30)); toast('已複製接下來 30 天的待繳清單'); },
-  ics:function(){ if(!S.bills.length){ toast('還沒有帳單'); return; } var r = D.ics(S.bills, today(), 12, stampNow()); download('帳單到期日-' + today() + '.ics', r.text, 'text/calendar'); toast('已下載 ' + r.count + ' 個到期日（未來 12 個月）'); },
+  ics:function(){ if(!S.bills.length){ toast('還沒有帳單'); return; } var r = D.ics(S.bills, today(), 12, stampNow(), S.prefs.time); download('帳單到期日-' + today() + '.ics', r.text, 'text/calendar'); toast('已下載 ' + r.count + ' 個到期日（未來 12 個月）'); },
   csv:function(){ download('繳費紀錄-' + today() + '.csv', D.historyCSV(S.bills), 'text/csv'); },
   sample:function(){
     var go = function(){ S.bills = D.sample(today()); save(); closeModal(); refresh(); toast('已載入 8 張範例帳單（虛構）'); };
@@ -306,16 +388,17 @@ var ACT = {
     else go();
     ACT.sampleYes = go;
   },
-  notifyOn:function(){
-    if(!('Notification' in window)) return;
-    Notification.requestPermission().then(function(p){ if(p === 'granted'){ S.notify = true; save(); refresh(); var n = runNotify(); toast(n ? '已開啟，現在有 ' + n + ' 則提醒' : '已開啟通知'); } else { refresh(); toast('沒有允許通知'); } });
-  },
-  notifyOff:function(){ S.notify = false; save(); refresh(); toast('已關閉通知'); },
-  notifyTest:function(){ try{ var o = {body:'到期前會這樣提醒你', icon:'icons/icon-192.png', tag:'bdr-test'}; if(navigator.serviceWorker && navigator.serviceWorker.controller) navigator.serviceWorker.ready.then(function(r){ return r.showNotification('🔔 帳單繳費提醒', o); }).catch(function(){ toast('這個瀏覽器發不出通知'); }); else new Notification('🔔 帳單繳費提醒', o); }catch(e){ toast('這個瀏覽器發不出通知'); } },
-  backup:function(){ download('帳單繳費提醒備份-' + today() + '.json', JSON.stringify({app:'bill-due-reminder', v:1, saved:new Date().toISOString(), state:S}, null, 1), 'application/json'); },
+  pushOn:pushOn, pushOff:pushOff, pushTest:pushTest,
+  pushSyncNow:function(){ pushSync().then(function(){ if(!V.pushErr) toast('已同步'); }); },
+  leadAll:function(){ var n = S.prefs.lead; S.bills = S.bills.map(function(b){ var c = JSON.parse(JSON.stringify(b)); c.lead = n; return c; }); save(); refresh(); toast('全部帳單都改成提前 ' + n + ' 天提醒'); },
+  catAdd:addCat,
+  catCancel:function(){ $('newCat').hidden = true; $('billForm').elements.cat.value = V.lastCat || 'other'; },
+  ncPick:function(ds){ $('ncIcon').value = ds.e; $('ncName').focus(); },
+  catDel:function(ds){ var used = S.bills.filter(function(b){ return b.cat === ds.id; }).length; S.cats = D.setCustomCats(S.cats.filter(function(c){ return c[0] !== ds.id; })); if(used) S.bills = S.bills.map(function(b){ if(b.cat !== ds.id) return b; var c = JSON.parse(JSON.stringify(b)); c.cat = 'other'; return c; }); save(); refresh(); openSettings(); toast(used ? '已刪除，' + used + ' 張帳單改成「其他」' : '已刪除'); },
+  backup:function(){ download('帳單繳費提醒備份-' + today() + '.json', JSON.stringify({app:'bill-due-reminder', v:2, saved:new Date().toISOString(), state:{bills:S.bills, prefs:S.prefs, cats:S.cats}}, null, 1), 'application/json'); },
   restore:function(){ $('restoreFile').click(); },
   wipe:function(){ openModal('<h2>清除全部資料？</h2><p>這台裝置上的帳單與繳費紀錄都會刪掉，無法復原。建議先下載備份檔。</p><div class="vstack"><button class="btn red" data-act="wipeYes">確定清除</button><button class="btn alt" data-act="close">取消</button></div>'); },
-  wipeYes:function(){ lsDel('state'); S = defaults(); closeModal(); render(); toast('已清除'); },
+  wipeYes:function(){ if(S.push.on) pushOff(); lsDel('state'); S = defaults(); D.setCustomCats([]); mirror(); closeModal(); render(); toast('已清除'); },
   install:function(){
     var m = ios ? '請按 Safari 下方的「分享」圖示，選「加入主畫面」。' : '請按瀏覽器網址列右側的安裝圖示，或右上角選單的「安裝應用程式／加到主畫面」。';
     if(window._dp){ window._dp.prompt(); window._dp.userChoice.then(function(){ window._dp = null; }); }
@@ -330,12 +413,19 @@ document.addEventListener('click', function(ev){
   if(ds.tab){ V.tab = ds.tab; lsSet('tab', V.tab); document.querySelectorAll('.tabs button').forEach(function(b){ b.setAttribute('aria-selected', b.dataset.tab === V.tab); }); document.querySelectorAll('.panel').forEach(function(s){ s.hidden = s.dataset.p !== V.tab; }); return; }
   if(ds.fontsize){ lsSet('fsize', ds.fontsize); applyView(); openSettings(); return; }
 });
-document.addEventListener('change', function(ev){ var t = ev.target; if(t.dataset.actChange === 'hf'){ V.hf = t.value; refresh(); } });
+document.addEventListener('change', function(ev){
+  var t = ev.target;
+  if(t.dataset.actChange === 'hf'){ V.hf = t.value; refresh(); return; }
+  if(t.name === 'cat' && t.form && t.form.id === 'billForm'){ if(t.value === '__new'){ $('newCat').hidden = false; $('ncName').focus(); } else { V.lastCat = t.value; $('newCat').hidden = true; } return; }
+  if(t.dataset.pref === 'lead'){ var n = Math.round(Number(t.value)); S.prefs.lead = t.value === '' || !isFinite(n) ? 3 : Math.max(0, Math.min(60, n)); save(); refresh(); return; }
+  if(t.dataset.pref === 'time'){ if(/^([01]\d|2[0-3]):[0-5]\d$/.test(t.value)){ S.prefs.time = t.value; save(); refresh(); } return; }
+});
+document.addEventListener('keydown', function(e){ if(e.key === 'Enter' && e.target.id === 'ncName'){ e.preventDefault(); addCat(); } });
 document.addEventListener('submit', function(ev){ ev.preventDefault(); var b = $('modalBox').querySelector('[data-act=saveBill],[data-act=payYes]'); if(b) b.click(); });
 document.addEventListener('keydown', function(e){ if(e.key === 'Escape' && $('modal').classList.contains('show')) closeModal(); });
 // 跨日或切回網頁時重算（到期天數會變）
 var lastDay = today();
-function wake(){ if(today() !== lastDay){ lastDay = today(); refresh(); } runNotify(); }
+function wake(){ if(today() !== lastDay){ lastDay = today(); refresh(); } }
 document.addEventListener('visibilitychange', function(){ if(!document.hidden) wake(); });
 setInterval(wake, 30 * 60 * 1000);
 
@@ -358,11 +448,14 @@ function initMarquee(){
 }
 
 /* ---------- 啟動 ---------- */
+if(navigator.serviceWorker) navigator.serviceWorker.addEventListener('message', function(e){ if(e.data && e.data.bdrPush){ (window._pushes = window._pushes || []).push(e.data); toast('📨 收到推播：' + e.data.bdrPush); } });
 window.addEventListener('beforeinstallprompt', function(e){ e.preventDefault(); window._dp = e; });
 if('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('service-worker.js').catch(function(){});
 (function(){ if(!window.TOOL_WATERMARK) return; var w = document.createElement('div'); w.id = 'pdfWatermark'; w.setAttribute('aria-hidden', 'true'); w.innerHTML = '<img alt="" src="' + window.TOOL_WATERMARK + '">'; document.body.appendChild(w); })();
-applyView(); render(); initMarquee(); runNotify();
+applyView(); render(); initMarquee(); mirror();
+// 每次打開都把未來 120 天的提醒時間重新排一次（時間窗往後延）
+if(S.push.on) pushSync();
 if(!lsGet('warnSeen')){ lsSet('warnSeen', '1'); showWarn(); }
 // 測試掛鉤
-window._tool = {render:render, refresh:refresh, runNotify:runNotify, get S(){ return S; }, get V(){ return V; }};
+window._tool = {render:render, refresh:refresh, pushSync:pushSync, times:times, get S(){ return S; }, get V(){ return V; }};
 })();

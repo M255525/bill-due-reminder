@@ -14,7 +14,22 @@ var CYCLES = [
   ['m1', '每月', 1], ['m2', '每兩個月', 2], ['m3', '每三個月（季繳）', 3],
   ['m6', '每半年', 6], ['y1', '每年', 12], ['once', '只有一次', 0]
 ];
-function catOf(k){ for(var i = 0; i < CATS.length; i++) if(CATS[i][0] === k) return CATS[i]; return CATS[CATS.length - 1]; }
+// 使用者自己新增的付款項目：[id('c_…'), 圖示, 名稱]，由畫面在載入資料前呼叫 setCustomCats 登記
+var CUSTOM = [];
+function setCustomCats(list){
+  var seen = {};
+  CUSTOM = (Array.isArray(list) ? list : []).map(cleanCat).filter(function(c){ if(!c || seen[c[0]] || seen['n' + c[2]]) return false; seen[c[0]] = seen['n' + c[2]] = 1; return true; }).slice(0, 40);
+  return CUSTOM.slice();
+}
+function cleanCat(c){
+  if(!Array.isArray(c)) return null;
+  var id = String(c[0] || ''), icon = Array.from(String(c[1] || '').trim()).slice(0, 2).join('') || '🏷', name = String(c[2] || '').trim().slice(0, 12);
+  if(!/^c_[a-z0-9]{2,12}$/.test(id) || !name) return null;
+  return [id, icon, name];
+}
+function newCatId(){ return 'c_' + Math.random().toString(36).slice(2, 9); }
+function allCats(){ return CATS.slice(0, -1).concat(CUSTOM, [CATS[CATS.length - 1]]); }   // 「其他」永遠放最後
+function catOf(k){ var a = allCats(); for(var i = 0; i < a.length; i++) if(a[i][0] === k) return a[i]; return CATS[CATS.length - 1]; }
 function cycleOf(k){ for(var i = 0; i < CYCLES.length; i++) if(CYCLES[i][0] === k) return CYCLES[i]; return CYCLES[0]; }
 function months(k){ return cycleOf(k)[2]; }
 
@@ -176,8 +191,13 @@ function icsEsc(s){ return String(s).replace(/\\/g, '\\\\').replace(/;/g, '\\;')
 function icsFold(line){ var out = '', cur = '', len = 0; for(var i = 0; i < line.length; i++){ var ch = line[i], bl = unescape(encodeURIComponent(ch)).length; if(len + bl > 73){ out += cur + '\r\n '; cur = ''; len = 1; } cur += ch; len += bl; } return out + cur; }
 function ymd(s){ return s.replace(/-/g, ''); }
 function billTitle(b){ return '繳費：' + b.name + (b.amount ? '（' + (b.varies ? '約 ' : '') + money(b.amount) + '）' : ''); }
-// 未來 monthsAhead 個月內每一期各一個全天事件，提醒設在 lead 天前早上 9 點（全天事件從當天 00:00 起算：lead 天前 9 點 = −(lead−1) 天 15 小時）
-function ics(bills, todayS, monthsAhead, stamp){
+// 提醒時間 'HH:MM' → 分鐘；不合法用 09:00
+function hm2min(h){ var m = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(String(h || '')); return m ? +m[1] * 60 + +m[2] : 540; }
+// 全天事件的提醒是相對當天 00:00：提前 n 分鐘寫 -PTnM，之後寫 PTnM
+function trig(before){ return before > 0 ? '-PT' + before + 'M' : 'PT' + (-before) + 'M'; }
+// 未來 monthsAhead 個月內每一期各一個全天事件，提醒在「提前 lead 天的 hhmm」與「到期當天 hhmm」
+function ics(bills, todayS, monthsAhead, stamp, hhmm){
+  var mins = hm2min(hhmm);
   var end = addMonths(todayS, monthsAhead || 12), L = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//bill-due-reminder//ZH-TW', 'CALSCALE:GREGORIAN', 'X-WR-CALNAME:帳單繳費提醒'];
   var st = stamp || '20260101T000000Z', count = 0;
   bills.forEach(function(b){
@@ -189,8 +209,8 @@ function ics(bills, todayS, monthsAhead, stamp){
       L.push('BEGIN:VEVENT', 'UID:' + b.id + '-' + ymd(d) + '@bill-due-reminder', 'DTSTAMP:' + st,
         'DTSTART;VALUE=DATE:' + ymd(d), 'DTEND;VALUE=DATE:' + ymd(addDays(d, 1)),
         'SUMMARY:' + icsEsc(billTitle(b)), 'DESCRIPTION:' + icsEsc(desc), 'TRANSP:TRANSPARENT',
-        'BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:' + icsEsc(billTitle(b)), 'TRIGGER:' + (b.lead ? '-P' + (b.lead - 1) + 'DT15H' : 'PT9H'), 'END:VALARM');
-      if(b.lead) L.push('BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:' + icsEsc('今天到期：' + b.name), 'TRIGGER:PT9H', 'END:VALARM');
+        'BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:' + icsEsc(billTitle(b)), 'TRIGGER:' + trig(b.lead * 1440 - mins), 'END:VALARM');
+      if(b.lead) L.push('BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:' + icsEsc('今天到期：' + b.name), 'TRIGGER:' + trig(-mins), 'END:VALARM');
       L.push('END:VEVENT');
     });
   });
@@ -206,6 +226,32 @@ function gcalUrl(b, todayS){
   var recur = n && day <= 28;
   if(recur) u += '&recur=' + encodeURIComponent('RRULE:FREQ=MONTHLY;INTERVAL=' + n);
   return {url:u, recur:recur};
+}
+
+/* ---------- 推播時間（交給伺服器的只有這些時間點，不含帳單名稱金額） ---------- */
+// 每一期未繳：提前 lead 天、到期當天、到期隔天（還沒記錄繳費才叫）各一次，時間都是 hhmm。
+// 時間用這台裝置的時區換算成毫秒（new Date(年,月,日,時,分)）。
+function localMs(ds, mins){ var o = parse(ds); return new Date(o.y, o.m - 1, o.d, Math.floor(mins / 60), mins % 60).getTime(); }
+function pushTimes(bills, nowMs, hhmm, days){
+  var mins = hm2min(hhmm), d = new Date(nowMs), todayS = fmt({y:d.getFullYear(), m:d.getMonth() + 1, d:d.getDate()});
+  var end = addDays(todayS, days || 120), seen = {}, out = [];
+  function add(ds){ var t = localMs(ds, mins); if(t > nowMs && !seen[t]){ seen[t] = 1; out.push(t); } }
+  bills.forEach(function(b){
+    if(b.paused) return;
+    var ds = overdueList(b, todayS).concat(occurrences(b, todayS, end).filter(function(x){ return !b.paid[x]; }));
+    ds.forEach(function(due){ if(b.lead) add(addDays(due, -b.lead)); add(due); add(addDays(due, 1)); });
+  });
+  return out.sort(function(a, c){ return a - c; }).slice(0, 300);
+}
+// 推播到了以後，手機上要顯示的內容（逾期、今天、快到期的全部列出來）
+function pushMessage(bills, todayS){
+  var list = agenda(bills, todayS, 60).filter(function(x){ return x.st !== 'later'; });
+  if(!list.length) return null;
+  var od = list.filter(function(x){ return x.st === 'overdue'; }).length;
+  var title = list.length === 1 ? (list[0].st === 'overdue' ? '🔴 逾期：' : list[0].st === 'today' ? '⏰ 今天到期：' : '🔔 快到期：') + list[0].name
+    : '🔔 ' + list.length + ' 筆帳單要繳' + (od ? '（' + od + ' 筆逾期）' : '');
+  var body = list.slice(0, 6).map(function(x){ return x.name + '・' + +x.due.slice(5, 7) + '/' + +x.due.slice(8) + ' ' + dayText(x.due, todayS) + '・' + (x.varies ? '約 ' : '') + money(x.amount); }).join('\n') + (list.length > 6 ? '\n…還有 ' + (list.length - 6) + ' 筆' : '');
+  return {title:title, body:body, n:list.length};
 }
 
 /* ---------- 文字摘要（傳給家人或自己） ---------- */
@@ -240,7 +286,7 @@ function sample(todayS){
   return list.map(function(b, i){ b.id = 'ex' + i; return normBill(b, todayS); });
 }
 
-var API = {CATS:CATS, CYCLES:CYCLES, catOf:catOf, cycleOf:cycleOf, months:months, isDate:isDate, addDays:addDays, addMonths:addMonths, diffDays:diffDays, weekday:weekday, dim:dim,
+var API = {CATS:CATS, CYCLES:CYCLES, catOf:catOf, allCats:allCats, setCustomCats:setCustomCats, newCatId:newCatId, hm2min:hm2min, pushTimes:pushTimes, pushMessage:pushMessage, localMs:localMs, cycleOf:cycleOf, months:months, isDate:isDate, addDays:addDays, addMonths:addMonths, diffDays:diffDays, weekday:weekday, dim:dim,
   normBill:normBill, dueAt:dueAt, occurrences:occurrences, currentDue:currentDue, overdueList:overdueList, status:status, STATUS_TXT:STATUS_TXT, dayText:dayText,
   agenda:agenda, monthlyCost:monthlyCost, summary:summary, monthMap:monthMap, markPaid:markPaid, unmarkPaid:unmarkPaid, history:history, historyCSV:historyCSV,
   ics:ics, gcalUrl:gcalUrl, shareText:shareText, notifyList:notifyList, sample:sample, money:money};

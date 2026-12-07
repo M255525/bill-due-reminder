@@ -1,0 +1,15 @@
+name = "bill-due-reminder-push"
+main = "src/index.js"
+compatibility_date = "2026-10-01"
+
+[triggers]
+crons = ["*/5 * * * *"]
+
+[vars]
+SITE_URL = "https://m255525.github.io/bill-due-reminder/"
+VAPID_PUBLIC = "BN_aQcnixqKzGMelCIU9eOHwlh1ajodgjRNzqmKCPVXbJxXK9AIG93D5MF7s-QYWguGrWFRjkzXUaUvnnLXiLmg"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "bill-due-reminder-push"
+database_id = "2fe76572-cf64-4eb7-a902-71e2e0e2e381"

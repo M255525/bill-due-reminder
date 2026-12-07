@@ -27,10 +27,16 @@ try:
         ctx.route('**/visitor-badge.laobi.icu/**', lambda r: r.abort())
         # 擋掉意見回饋後端（測試不寫進使用者回饋收集箱）
         ctx.route('https://script.google.com/macros/s/AKfycbw9fE*/**', lambda r: r.abort())
+        # 外部資源（字型、跑馬燈、計數器）一律擋掉，網路慢時才不會卡住；只放行本機
+        ctx.route(lambda u: not (u.startswith('http://127.0.0.1') or u.startswith('http://localhost')), lambda r: r.abort())
         ctx.add_init_script("window.BDR_TODAY = '2026-12-07'")
-        # 無頭瀏覽器一律拒絕通知，改用假的 Notification 驗流程
+        # 無頭瀏覽器一律拒絕通知、也拿不到真的推播訂閱：用假的 Notification 與 PushManager，
+        # 後端打本機 wrangler dev（port 8956，有開才測推播；真的推播用 tools/e2e_push_real.py 另外驗）
         ctx.add_init_script("""(function(){ var F = function(t, o){ (window._notes = window._notes || []).push(t); }; F.permission = 'default';
-          F.requestPermission = function(){ F.permission = 'granted'; return Promise.resolve('granted'); }; window.Notification = F; })();""")
+          F.requestPermission = function(){ F.permission = 'granted'; return Promise.resolve('granted'); }; window.Notification = F;
+          if(window.PushManager){ var fake = {endpoint:'http://127.0.0.1:8957/e2e', toJSON:function(){ return {endpoint:this.endpoint, keys:{p256dh:'BOr2Z0jWW0xY9oXFn0d6yq0a3j2Q1ZbqgF0sJ8l9wZ1J8Zt9d0w1QeQyq5c8yZ0m1n2b3v4c5x6z7a8s9d0f1g2', auth:'abcdefghijklmnop'}}; }, unsubscribe:function(){ return Promise.resolve(true); }};
+            PushManager.prototype.subscribe = function(){ return Promise.resolve(fake); }; PushManager.prototype.getSubscription = function(){ return Promise.resolve(null); }; }
+          window.BDR_API = 'http://127.0.0.1:8956'; })();""")
         pg = ctx.new_page(); errs = []
         pg.on('pageerror', lambda e: errs.append(str(e)))
         pg.goto(BASE); pg.wait_for_timeout(700)
@@ -68,6 +74,36 @@ try:
         pg.fill('#billForm [name=amount]', '16000'); pg.fill('#billForm [name=start]', '2026-12-05'); pg.fill('#billForm [name=lead]', '3')
         pg.click('[data-act=saveBill]'); pg.wait_for_timeout(200)
         ok('新增後出現收據', pg.locator('#panel-due .slip').count() >= 2)
+        # 自己新增付款項目
+        pg.click('#panel-due .bar.sub [data-act=add]')
+        pg.select_option('#billForm [name=cat]', '__new')
+        ok('選「新增付款項目」出現欄位', pg.locator('#newCat').is_visible())
+        pg.click('#newCat [data-act=ncPick][data-e="🏢"]'); pg.fill('#ncName', '管理費'); pg.click('[data-act=catAdd]')
+        cv = pg.input_value('#billForm [name=cat]')
+        ok('新增後自動選好、出現在選單', cv.startswith('c_') and '🏢 管理費' in pg.inner_text('#billForm [name=cat]') and not pg.locator('#newCat').is_visible(), cv)
+        ok('新項目也出現在常見帳單按鈕', pg.locator('#quickBox .chipq:has-text("管理費")').count() == 1)
+        pg.fill('#billForm [name=name]', '大樓管理費'); pg.fill('#billForm [name=amount]', '2400'); pg.fill('#billForm [name=start]', '2026-12-20')
+        pg.click('[data-act=saveBill]'); pg.wait_for_timeout(200)
+        ok('用自訂項目的帳單顯示圖示與名稱', '🏢' in pg.inner_text('#panel-due .slip:has-text("大樓管理費")') and '管理費' in pg.inner_text('#panel-due .slip:has-text("大樓管理費")'))
+        pg.reload(); pg.wait_for_timeout(400)
+        ok('重新整理後自訂項目還在', pg.evaluate("window._tool.S.bills.filter(b=>b.name==='大樓管理費')[0].cat").startswith('c_'))
+        pg.click('#panel-due .bar.sub [data-act=add]'); pg.select_option('#billForm [name=cat]', '__new'); pg.fill('#ncName', '管理費'); pg.click('[data-act=catAdd]')
+        ok('同名項目不重複新增', pg.evaluate("window._tool.S.cats.length") == 1)
+        pg.select_option('#billForm [name=cat]', '__new'); pg.click('[data-act=catCancel]')
+        ok('取消新增會回到原本選的', pg.input_value('#billForm [name=cat]').startswith('c_'))
+        pg.click('#modalBox [data-act=close]')
+        # 預設提醒天數
+        pg.click('[data-tab=remind]')
+        pg.fill('[data-pref=lead]', '5'); pg.press('[data-pref=lead]', 'Tab'); pg.wait_for_timeout(150)
+        ok('預設天數存起來', pg.evaluate("window._tool.S.prefs.lead") == 5)
+        pg.fill('[data-pref=time]', '20:30'); pg.press('[data-pref=time]', 'Tab'); pg.wait_for_timeout(150)
+        ok('提醒時間存起來', pg.evaluate("window._tool.S.prefs.time") == '20:30')
+        pg.click('[data-tab=due]'); pg.click('#panel-due .bar.sub [data-act=add]')
+        ok('新增帳單帶入預設天數', pg.input_value('#billForm [name=lead]') == '5')
+        pg.click('#modalBox [data-act=close]')
+        pg.click('[data-tab=remind]'); pg.click('[data-act=leadAll]'); pg.wait_for_timeout(150)
+        ok('套用到全部帳單', pg.evaluate("window._tool.S.bills.every(b=>b.lead===5)"))
+        pg.click('[data-tab=due]')
         first = pg.locator('#panel-due .slip').first
         ok('12/5 的房租標逾期', 'st-overdue' in first.get_attribute('class') and '逾期 2 天' in first.inner_text(), first.inner_text())
         ok('待繳分頁徽章紅色', pg.locator('#badge-due.red').count() == 1 and pg.inner_text('#badge-due') == '1')
@@ -91,7 +127,7 @@ try:
         pg.click('[data-tab=cal]')
         ok('月曆本月', '2026 年 12 月' in pg.inner_text('#panel-cal') and pg.locator('#panel-cal .chip.st-paid').count() == 1)
         pg.click('#panel-cal [data-act=mnext]')
-        ok('下個月有房租', '2027 年 1 月' in pg.inner_text('#panel-cal') and pg.locator('#panel-cal .chip').count() == 1)
+        ok('下個月有房租', '2027 年 1 月' in pg.inner_text('#panel-cal') and pg.locator('#panel-cal .chip:has-text("房租")').count() == 1)
         pg.click('#panel-cal [data-act=mnow]')
         # 取消紀錄
         pg.click('#panel-cal .chip.st-paid'); pg.click('[data-act=unpayYes]'); pg.wait_for_timeout(150)
@@ -117,9 +153,25 @@ try:
         ipath = os.path.join(SHOTS, 'bills.ics'); dl.value.save_as(ipath)
         itxt = open(ipath, encoding='utf-8').read()
         ok('行事曆檔', itxt.startswith('BEGIN:VCALENDAR') and itxt.count('BEGIN:VEVENT') > 20 and 'BEGIN:VALARM' in itxt)
-        pg.click('#panel-remind [data-act=notifyOn]'); pg.wait_for_timeout(400)
-        ok('開啟通知', pg.evaluate("window._tool.S.notify") is True and '已開啟' in pg.inner_text('#nstate'))
-        ok('今天的通知已記錄、不重發', pg.evaluate("Object.keys(window._tool.S.sent).length") > 0 and pg.evaluate("window._tool.runNotify()") == 0)
+        ok('行事曆檔用設定的提醒時間 20:30（前一天）', 'TRIGGER:-PT7110M' in itxt or 'TRIGGER:PT1230M' in itxt)
+        try: urllib.request.urlopen(urllib.request.Request('http://127.0.0.1:8956/api/config', data=b'{}', method='POST'), timeout=2); worker = True
+        except Exception: worker = False
+        if not worker: print('（略過推播：本機 wrangler dev 沒開在 8956）')
+        else:
+            pg.click('#panel-remind [data-act=pushOn]'); pg.wait_for_timeout(1500)
+            ok('開啟推播', pg.evaluate("window._tool.S.push.on") is True and '已開啟' in pg.inner_text('#panel-remind'), pg.inner_text('#pstate'))
+            n0 = pg.evaluate("window._tool.times().length")
+            ok('排好的提醒數量和伺服器一致', ('已排好 %d 個' % n0) in pg.inner_text('#panel-remind') and n0 > 10, n0)
+            ok('裝置金鑰只在本機、備份不含', len(pg.evaluate("window._tool.S.push.key")) >= 32)
+            idb = pg.evaluate("""new Promise(r=>{const q=indexedDB.open('bdr',1);q.onsuccess=()=>{const g=q.result.transaction('kv').objectStore('kv').get('state');g.onsuccess=()=>r(g.result)}})""")
+            ok('帳單同步一份到 IndexedDB 給 service worker', idb and len(idb['bills']) == 7 and idb['push']['on'] and idb['api'] == 'http://127.0.0.1:8956')
+            # 繳了一期 → 自動重新同步，提醒變少
+            pg.click('[data-tab=due]'); pg.click('#panel-due .slip >> nth=0 >> [data-act=pay]'); pg.click('[data-act=payYes]'); pg.wait_for_timeout(2200)
+            n1 = pg.evaluate("window._tool.times().length")
+            pg.click('[data-tab=remind]')
+            ok('繳費後自動重新排提醒', n1 < n0 and ('已排好 %d 個' % n1) in pg.inner_text('#panel-remind'), (n0, n1, pg.inner_text('#pstate')))
+            pg.click('#panel-remind [data-act=pushOff]'); pg.wait_for_timeout(600)
+            ok('關閉推播', pg.evaluate("window._tool.S.push.on") is False and '還沒開啟' in pg.inner_text('#panel-remind'))
         pg.reload(); pg.wait_for_timeout(400)
         ok('重新整理後資料還在', pg.evaluate("window._tool.S.bills.length") == 7)
 
@@ -129,7 +181,7 @@ try:
         with pg.expect_download() as dl: pg.click('[data-act=backup]')
         path = os.path.join(SHOTS, 'backup.json'); dl.value.save_as(path)
         j = json.load(open(path, encoding='utf-8'))
-        ok('備份檔格式', j.get('app') == 'bill-due-reminder' and len(j['state']['bills']) == 7)
+        ok('備份檔格式（不含推播金鑰）', j.get('app') == 'bill-due-reminder' and len(j['state']['bills']) == 7 and 'push' not in j['state'] and j['state']['prefs']['lead'] == 5 and len(j['state']['cats']) == 1)
         pg.click('[data-act=wipe]'); pg.click('[data-act=wipeYes]')
         ok('清除後是空的', pg.evaluate("window._tool.S.bills.length") == 0)
         pg.click('[data-act=settings]')

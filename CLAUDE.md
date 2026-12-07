@@ -29,6 +29,7 @@
 - localStorage 前綴 `bdr.`：`state`（`{bills,prefs,cats,push}`）、`tab`、`fold`、`fsize`、`warnSeen`、`marquee`。
 - 六分頁：🧾 待繳（四格統計＋45 天收據）／🗓 月曆／📒 我的帳單（＋一年花費類別長條）／✅ 繳費紀錄／🔔 提醒／說明。表單都在彈窗，`refresh()` 重畫全部分頁。
 - 測試可用 `window.BDR_TODAY` 固定今天。
+- 清除：📒 我的帳單「🗑 清除全部帳單」只清 bills（保留 prefs、cats、push，推播會同步成空），toast「↩ 復原」10 秒內可救回（`V.undoBills`）；新增帳單表單「🧹 清空欄位」；⚙ 資料裡的「清除全部資料」才會連設定與推播一起清。
 - 備份 JSON `app:'bill-due-reminder'`。測試掛鉤 `window._tool`。
 - 畫風：繳費收據夾——帳簿橫線桌墊（綠灰）、左側打孔的收據條、紅色斜蓋「逾期」雙線章、帳簿深青綠主色。圖示（收據＋紅「繳」章）由 `tools/make_icons.py` 程式自繪。
 
